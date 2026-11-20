@@ -85,6 +85,7 @@ private:
     Parameters parameters;
     HostedAudioDeviceType* deviceType = nullptr;
 
+    std::mutex midiDevicesMutex;
     std::vector<std::shared_ptr<MidiOutputDevice>> midiOutputs;
     std::vector<std::shared_ptr<MidiInputDevice>> midiInputs;
 

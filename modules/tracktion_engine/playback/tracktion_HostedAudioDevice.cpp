@@ -197,10 +197,12 @@ public:
 
         // Pending messages will then be filled with the messages to process
         const juce::ScopedLock sl (pendingMidiMessagesMutex);
+        const juce::ScopedTryLock sl2 (instanceLock);
 
-        for (auto instance : instances)
-            if (auto hostedInstance = dynamic_cast<HostedMidiInputDeviceInstance*> (instance))
-                hostedInstance->processBlock (pendingMidiMessages);
+        if (sl2.isLocked())
+            for (auto instance : instances)
+                if (auto hostedInstance = dynamic_cast<HostedMidiInputDeviceInstance*> (instance))
+                    hostedInstance->processBlock (pendingMidiMessages);
 
         pendingMidiMessages.clear();
     }
@@ -274,6 +276,10 @@ public:
 
     void processBlock (juce::MidiBuffer& midi)
     {
+        const juce::ScopedTryLock sl (toSendLock);
+        if (! sl.isLocked())
+            return;
+
         for (auto m : toSend)
         {
             auto t = m.getTimeStamp() * audioIf.parameters.sampleRate;
@@ -285,6 +291,7 @@ public:
 
     void sendMessageNow (const juce::MidiMessage& message) override
     {
+        const juce::ScopedLock sl (toSendLock);
         toSend.addMidiMessage (message, 0, {});
         toSend.sortByTimestamp();
     }
@@ -302,6 +309,7 @@ private:
             // Adjust these messages to be relative to time 0.0 which will be the next call to processBlock
             // The device delay is also subtracted as this will have been added when rendering
             const auto deltaTime = -editTime - outputDevice.getDeviceDelay();
+            const juce::ScopedLock sl (outputDevice.toSendLock);
             outputDevice.toSend.mergeFromAndClearWithOffset (mma, deltaTime.inSeconds());
             return true;
         }
@@ -310,6 +318,7 @@ private:
     };
 
     HostedAudioDeviceInterface& audioIf;
+    juce::CriticalSection toSendLock;
     MidiMessageArray toSend;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HostedMidiOutputDevice)
@@ -416,9 +425,13 @@ void HostedAudioDeviceInterface::processBlock (juce::AudioBuffer<float>& buffer,
         inputLatencyProcessor->readAudioOverwriting (toBufferView (buffer));
     }
 
-    for (auto& input : midiInputs)
-        if (auto hostedInput = dynamic_cast<HostedMidiInputDevice*> (input.get()))
-            hostedInput->processBlock (midi);
+    {
+        const std::unique_lock sl (midiDevicesMutex, std::try_to_lock);
+        if (sl.owns_lock())
+            for (auto& input : midiInputs)
+                if (auto hostedInput = dynamic_cast<HostedMidiInputDevice*> (input.get()))
+                    hostedInput->processBlock (midi);
+    }
 
     midi.clear();
 
@@ -431,9 +444,13 @@ void HostedAudioDeviceInterface::processBlock (juce::AudioBuffer<float>& buffer,
         outputLatencyProcessor->readAudioOverwriting (toBufferView (buffer));
     }
 
-    for (auto& output : midiOutputs)
-        if (auto hostedOutput = dynamic_cast<HostedMidiOutputDevice*> (output.get()))
-            hostedOutput->processBlock (midi);
+    {
+        const std::unique_lock sl (midiDevicesMutex, std::try_to_lock);
+        if (sl.owns_lock())
+            for (auto& output : midiOutputs)
+                if (auto hostedOutput = dynamic_cast<HostedMidiOutputDevice*> (output.get()))
+                    hostedOutput->processBlock (midi);
+    }
 }
 
 bool HostedAudioDeviceInterface::isHostedMidiInputDevice (const MidiInputDevice& d)
@@ -473,14 +490,18 @@ juce::StringArray HostedAudioDeviceInterface::getOutputChannelNames()
 
 std::shared_ptr<MidiOutputDevice> HostedAudioDeviceInterface::createMidiOutput()
 {
-    midiOutputs.push_back (std::make_shared<HostedMidiOutputDevice> (*this));
-    return midiOutputs.back();
+    auto dev = std::make_shared<HostedMidiOutputDevice> (*this);
+    const std::lock_guard sl (midiDevicesMutex);
+    midiOutputs.push_back (dev);
+    return dev;
 }
 
 std::shared_ptr<MidiInputDevice> HostedAudioDeviceInterface::createMidiInput()
 {
-    midiInputs.push_back (std::make_shared<HostedMidiInputDevice> (*this));
-    return midiInputs.back();
+    auto dev = std::make_shared<HostedMidiInputDevice> (*this);
+    const std::lock_guard sl (midiDevicesMutex);
+    midiInputs.push_back (dev);
+    return dev;
 }
 
 } // namespace tracktion::inline engine

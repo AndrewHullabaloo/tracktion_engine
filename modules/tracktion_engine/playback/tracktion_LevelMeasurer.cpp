@@ -52,6 +52,11 @@ LevelMeasurer::~LevelMeasurer()
 }
 
 //==============================================================================
+LevelMeasurer::Client::Client()
+    : audioLevels (2), rmsLevels (2), overload (2, false)
+{
+}
+
 int LevelMeasurer::Client::getNumChannelsUsed() const noexcept
 {
     return numChannelsUsed;
@@ -61,6 +66,8 @@ void LevelMeasurer::Client::reset() noexcept
 {
     juce::SpinLock::ScopedLockType sl (mutex);
     for (auto& l : audioLevels)
+        l = {};
+    for (auto& l : rmsLevels)
         l = {};
 
     std::fill (overload.begin(), overload.end(), false);
@@ -105,6 +112,18 @@ DbTimePair LevelMeasurer::Client::getAndClearAudioLevel (int chan) noexcept
     return result;
 }
 
+DbTimePair LevelMeasurer::Client::getAndClearRmsLevel (int chan) noexcept
+{
+    juce::SpinLock::ScopedLockType sl (mutex);
+
+    if (chan < 0 || chan >= (int) rmsLevels.size())
+        return {};
+
+    auto result = rmsLevels[(size_t) chan];
+    rmsLevels[(size_t) chan].dB = -100.0f;
+    return result;
+}
+
 void LevelMeasurer::Client::setNumChannelsUsed (int numChannels) noexcept
 {
     juce::SpinLock::ScopedLockType sl (mutex);
@@ -136,6 +155,7 @@ void LevelMeasurer::Client::ensureNumChannels (int needed)
     if (needed > (int) audioLevels.size())
     {
         audioLevels.resize ((size_t) needed);
+        rmsLevels.resize ((size_t) needed);
         overload.resize ((size_t) needed, false);
     }
 }
@@ -168,6 +188,9 @@ void LevelMeasurer::Client::updateAllChannels (const ChannelLevel* levels, int n
         if (levels[i].level.dB >= audioLevels[(size_t) i].dB)
             audioLevels[(size_t) i] = levels[i].level;
 
+        if (levels[i].rmsLevel.dB >= rmsLevels[(size_t) i].dB)
+            rmsLevels[(size_t) i] = levels[i].rmsLevel;
+
         if (levels[i].overloaded)
             overload[(size_t) i] = true;
     }
@@ -184,11 +207,12 @@ void LevelMeasurer::processBuffer (juce::AudioBuffer<float>& buffer, int start, 
 
     auto numChans = buffer.getNumChannels();
     auto now = juce::Time::getApproximateMillisecondCounter();
+    const auto currentMode = mode.load (std::memory_order_acquire);
 
     // Compute all channel levels first, then batch-update each client with a single lock
     int resultNumChans;
 
-    if (mode == LevelMeasurer::sumDiffMode)
+    if (currentMode == LevelMeasurer::sumDiffMode)
     {
         float sum, diff;
         getSumAndDiff (buffer, sum, diff, start, numSamples);
@@ -198,8 +222,8 @@ void LevelMeasurer::processBuffer (juce::AudioBuffer<float>& buffer, int start, 
         if ((int) channelLevels.size() < resultNumChans)
             channelLevels.resize ((size_t) resultNumChans);
 
-        channelLevels[0] = { { now, gainToDb (sum) },  sum  > 0.999f };
-        channelLevels[1] = { { now, gainToDb (diff) }, diff > 0.999f };
+        channelLevels[0] = { { now, gainToDb (sum) },  { now, gainToDb (sum) },  sum  > 0.999f };
+        channelLevels[1] = { { now, gainToDb (diff) }, { now, gainToDb (diff) }, diff > 0.999f };
     }
     else
     {
@@ -210,11 +234,11 @@ void LevelMeasurer::processBuffer (juce::AudioBuffer<float>& buffer, int start, 
 
         for (int i = 0; i < resultNumChans; ++i)
         {
-            auto gain = (mode == LevelMeasurer::peakMode)
-                            ? buffer.getMagnitude (i, start, numSamples)
-                            : buffer.getRMSLevel (i, start, numSamples);
+            const auto peak = buffer.getMagnitude (i, start, numSamples);
+            const auto rms  = buffer.getRMSLevel (i, start, numSamples);
+            const auto primary = (currentMode == LevelMeasurer::peakMode) ? peak : rms;
 
-            channelLevels[(size_t) i] = { { now, gainToDb (gain) }, gain > 0.999f };
+            channelLevels[(size_t) i] = { { now, gainToDb (primary) }, { now, gainToDb (rms) }, primary > 0.999f };
         }
     }
 
@@ -282,8 +306,8 @@ void LevelMeasurer::clear()
 
 void LevelMeasurer::setMode (LevelMeasurer::Mode m)
 {
+    mode.store (m, std::memory_order_release);
     clear();
-    mode = m;
 }
 
 void LevelMeasurer::addClient (Client& c)
@@ -301,7 +325,7 @@ void LevelMeasurer::removeClient (Client& c)
 
 void LevelMeasurer::setShowMidi (bool show)
 {
-    showMidi = show;
+    showMidi.store (show, std::memory_order_release);
 }
 
 //==============================================================================

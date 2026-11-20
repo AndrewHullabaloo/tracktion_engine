@@ -1570,7 +1570,8 @@ void DeviceManager::addContext (EditPlaybackContext* c)
     {
         const std::unique_lock sl (contextLock);
         lastStreamTime = streamTime;
-        c->resyncToGlobalStreamTime ({ lastStreamTime, lastStreamTime + getBlockSize() / currentSampleRate }, currentSampleRate);
+        const auto blockDuration = currentSampleRate > 0.0 ? (getBlockSize() / currentSampleRate) : 0.0;
+        c->resyncToGlobalStreamTime ({ lastStreamTime, lastStreamTime + blockDuration }, currentSampleRate);
         activeContexts.addIfNotAlreadyThere (c);
     }
 

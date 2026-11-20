@@ -137,7 +137,10 @@ void RenderManager::Job::handleMessage (const juce::Message& message)
 
         case UpdateMessage::succeded:
         case UpdateMessage::cancelled:
-            if (isRunning())
+            if (type == UpdateMessage::cancelled && ! isRunning())
+                engine.getBackgroundJobs().removeJob (this, false, 0);
+
+            if (isRunning() || engine.getBackgroundJobs().getPool().contains (this))
             {
                 const juce::ScopedLock sl (messageLock);
                 messagesToResend.addIfNotAlreadyThere (type);

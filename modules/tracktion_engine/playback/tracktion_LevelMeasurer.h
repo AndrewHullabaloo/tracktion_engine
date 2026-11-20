@@ -46,7 +46,7 @@ public:
     };
 
     void setMode (Mode);
-    Mode getMode() const noexcept                       { return mode; }
+    Mode getMode() const noexcept                       { return mode.load (std::memory_order_acquire); }
 
     void setShowMidi (bool showMidi);
 
@@ -57,12 +57,13 @@ public:
     struct ChannelLevel
     {
         DbTimePair level;
+        DbTimePair rmsLevel;
         bool overloaded = false;
     };
 
     struct Client
     {
-        Client() = default;
+        Client();
 
         int getNumChannelsUsed() const noexcept;
         void reset() noexcept;
@@ -70,6 +71,7 @@ public:
         bool getAndClearPeak() noexcept;
         DbTimePair getAndClearMidiLevel() noexcept;
         DbTimePair getAndClearAudioLevel (int chan) noexcept;
+        DbTimePair getAndClearRmsLevel (int chan) noexcept;
 
         /** @internal */
         void setNumChannelsUsed (int) noexcept;
@@ -87,6 +89,7 @@ public:
         void ensureNumChannels (int needed);
 
         std::vector<DbTimePair> audioLevels;
+        std::vector<DbTimePair> rmsLevels;
         std::vector<bool> overload;
         DbTimePair midiLevels;
         std::atomic<int> numChannelsUsed { 0 };
@@ -101,9 +104,9 @@ public:
     void removeClient (Client&);
 
 private:
-    Mode mode = peakMode;
+    std::atomic<Mode> mode { peakMode };
     std::atomic<int> numActiveChannels { 1 };
-    bool showMidi = false;
+    std::atomic<bool> showMidi { false };
 
     juce::Array<Client*> clients;
     RealTimeSpinLock clientsMutex;

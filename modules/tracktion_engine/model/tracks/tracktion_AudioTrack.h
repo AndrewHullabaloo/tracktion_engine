@@ -108,6 +108,9 @@ public:
     void insertFreezePointAfterPlugin (const Plugin::Ptr&);
     void removeFreezePoint();
     void freezeTrackAsync() const;
+    /** Marks this track as individually frozen after an external asynchronous freeze render finishes,
+        freezing pre-freeze-point plugins and updating the cached flag without re-rendering synchronously. */
+    void markIndividuallyFrozenAfterAsyncRender();
 
     /** Returns the other tracks fed by the plugins before this track's Freeze Point, through a
         shared Rack or an aux send. Freezing bypasses those plugins, which would break those

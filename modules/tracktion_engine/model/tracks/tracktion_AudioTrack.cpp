@@ -1145,6 +1145,14 @@ void AudioTrack::freezeTrack()
     changed();
 }
 
+void AudioTrack::markIndividuallyFrozenAfterAsyncRender()
+{
+    state.setPropertyExcludingListener (this, IDs::frozenIndividually, true, nullptr);
+    frozenIndividually.forceUpdateOfCachedValue();
+    freezePlugins (juce::Range<int> (0, getIndexOfFreezePoint()));
+    changed();
+}
+
 juce::Array<Track*> AudioTrack::getTracksFedByFreezablePlugins()
 {
     // Without a Freeze Point, freezing inserts one at the default position (or the end)

@@ -851,8 +851,13 @@ void TransportControl::ensureContextAllocated (bool alwaysReallocate)
 void TransportControl::freePlaybackContext()
 {
     if (playbackContext)
+    {
         if (auto syncPoint = playbackContext->getSyncPoint())
             lastContextMonotonicBeat = syncPoint->monotonicBeat;
+
+        playbackContext->clearNodes();
+        edit.engine.getDeviceManager().removeContext (playbackContext.get());
+    }
 
     playbackContext.reset();
     clearPlayingFlags();
