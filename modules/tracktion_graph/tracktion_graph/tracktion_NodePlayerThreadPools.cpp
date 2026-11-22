@@ -54,9 +54,15 @@ struct ThreadPoolCV : public LockFreeMultiThreadedNodePlayer::ThreadPool
 
         for (size_t i = 0; i < numThreads; ++i)
         {
-            threads.emplace_back ([this] { runThread(); });
+            // The upgrade applies to the calling thread, so each worker makes the call itself, as its first act.
+            // Made here, it upgraded the thread that creates the pool (the message thread, in most hosts) once
+            // for every worker, and left the workers as they were.
+            threads.emplace_back ([this, rtOpts]
+                                  {
+                                      tryToUpgradeCurrentThreadToRealtime (rtOpts);
+                                      runThread();
+                                  });
             setThreadPriority (threads.back(), 10);
-            tryToUpgradeCurrentThreadToRealtime (rtOpts);
         }
     }
 
@@ -189,9 +195,15 @@ struct ThreadPoolRT : public LockFreeMultiThreadedNodePlayer::ThreadPool
 
         for (size_t i = 0; i < numThreads; ++i)
         {
-            threads.emplace_back ([this] { runThread(); });
+            // The upgrade applies to the calling thread, so each worker makes the call itself, as its first act.
+            // Made here, it upgraded the thread that creates the pool (the message thread, in most hosts) once
+            // for every worker, and left the workers as they were.
+            threads.emplace_back ([this, rtOpts]
+                                  {
+                                      tryToUpgradeCurrentThreadToRealtime (rtOpts);
+                                      runThread();
+                                  });
             setThreadPriority (threads.back(), 10);
-            tryToUpgradeCurrentThreadToRealtime (rtOpts);
         }
     }
 
@@ -299,9 +311,15 @@ struct ThreadPoolHybrid : public LockFreeMultiThreadedNodePlayer::ThreadPool
 
         for (size_t i = 0; i < numThreads; ++i)
         {
-            threads.emplace_back ([this] { runThread(); });
+            // The upgrade applies to the calling thread, so each worker makes the call itself, as its first act.
+            // Made here, it upgraded the thread that creates the pool (the message thread, in most hosts) once
+            // for every worker, and left the workers as they were.
+            threads.emplace_back ([this, rtOpts]
+                                  {
+                                      tryToUpgradeCurrentThreadToRealtime (rtOpts);
+                                      runThread();
+                                  });
             setThreadPriority (threads.back(), 10);
-            tryToUpgradeCurrentThreadToRealtime (rtOpts);
         }
     }
 
@@ -455,9 +473,15 @@ struct ThreadPoolSem : public LockFreeMultiThreadedNodePlayer::ThreadPool
 
         for (size_t i = 0; i < numThreads; ++i)
         {
-            threads.emplace_back ([this] { runThread(); });
+            // The upgrade applies to the calling thread, so each worker makes the call itself, as its first act.
+            // Made here, it upgraded the thread that creates the pool (the message thread, in most hosts) once
+            // for every worker, and left the workers as they were.
+            threads.emplace_back ([this, rtOpts]
+                                  {
+                                      tryToUpgradeCurrentThreadToRealtime (rtOpts);
+                                      runThread();
+                                  });
             setThreadPriority (threads.back(), 10);
-            tryToUpgradeCurrentThreadToRealtime (rtOpts);
         }
     }
 
@@ -562,9 +586,15 @@ struct ThreadPoolSemHybrid : public LockFreeMultiThreadedNodePlayer::ThreadPool
 
         for (size_t i = 0; i < numThreads; ++i)
         {
-            threads.emplace_back ([this] { runThread(); });
+            // The upgrade applies to the calling thread, so each worker makes the call itself, as its first act.
+            // Made here, it upgraded the thread that creates the pool (the message thread, in most hosts) once
+            // for every worker, and left the workers as they were.
+            threads.emplace_back ([this, rtOpts]
+                                  {
+                                      tryToUpgradeCurrentThreadToRealtime (rtOpts);
+                                      runThread();
+                                  });
             setThreadPriority (threads.back(), 10);
-            tryToUpgradeCurrentThreadToRealtime (rtOpts);
         }
     }
 
