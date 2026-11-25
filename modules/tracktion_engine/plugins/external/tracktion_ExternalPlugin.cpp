@@ -49,7 +49,10 @@ public:
 
     void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails&) override
     {
-        if (plugin.edit.isLoading())
+        // A JUCE that announces a change whenever a processor's parameter list is replaced announces one from
+        // inside the refreshParameterList call below. Answering that one with another refresh never ends: the
+        // list is rebuilt on every pass of the message loop.
+        if (plugin.edit.isLoading() || refreshingParameterList)
             return;
 
         processorChanged = true;
@@ -60,6 +63,24 @@ private:
     ExternalPlugin& plugin;
     juce::AudioPluginInstance& instance;
     JUCE_DECLARE_NON_COPYABLE (ProcessorChangedManager)
+
+    /** Has a hosted parameter read its value from the plugin again, where the JUCE in use can:
+        juce::HostedAudioProcessorParameter::refreshFromPlugin is not in every JUCE this is built with, so
+        Hosted is a template parameter and the call is only made where it exists.
+    */
+    template<typename Hosted>
+    static void rereadFromPlugin (juce::AudioProcessorParameter* param)
+    {
+        if constexpr (requires (Hosted& h) { h.refreshFromPlugin(); })
+        {
+            if (auto hosted = dynamic_cast<Hosted*> (param))
+                hosted->refreshFromPlugin();
+        }
+        else
+        {
+            juce::ignoreUnused (param);
+        }
+    }
 
     static bool hasAnyModifiers (AutomatableEditItem& item)
     {
@@ -92,7 +113,16 @@ private:
                 plugin.edit.getTransport().triggerClearDevicesOnStop(); // This will fully re-initialise plugins
             }
 
-            pi->refreshParameterList();
+            {
+                const juce::ScopedValueSetter<bool> refreshing (refreshingParameterList, true);
+                pi->refreshParameterList();
+            }
+
+            // The parameters refreshParameterList makes may hold their default until told otherwise, not what the
+            // plugin holds (an AudioUnit's, in a JUCE that keeps each value cached): refreshParameterValues below
+            // would then copy defaults over every value. Where the JUCE in use can re-read one, re-read them all.
+            for (auto param : pi->getParameters())
+                rereadFromPlugin<juce::HostedAudioProcessorParameter> (param);
 
             // refreshParameterList can delete the AudioProcessorParameter that our ExternalAutomatableParameters
             // are listening too so re-attach any possibly deleted listeners here
@@ -134,7 +164,7 @@ private:
         }
     }
 
-    bool paramChanged = false, processorChanged = false;
+    bool paramChanged = false, processorChanged = false, refreshingParameterList = false;
 };
 
 //==============================================================================
