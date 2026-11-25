@@ -103,6 +103,18 @@ public:
     void addClient (Client&);
     void removeClient (Client&);
 
+    /** Optional real-time audio buffer tap for live spectral/visualisation consumers.
+        Callbacks run on the audio thread — implementations must be lock-free and allocation-free. */
+    struct BufferSink
+    {
+        virtual ~BufferSink() = default;
+        virtual void processAudioBlock (const juce::AudioBuffer<float>& buffer,
+                                        int startSample, int numSamples) noexcept = 0;
+    };
+
+    void addBufferSink (BufferSink&);
+    void removeBufferSink (BufferSink&);
+
 private:
     std::atomic<Mode> mode { peakMode };
     std::atomic<int> numActiveChannels { 1 };
@@ -110,6 +122,10 @@ private:
 
     juce::Array<Client*> clients;
     RealTimeSpinLock clientsMutex;
+
+    std::atomic<bool> hasBufferSinks { false };
+    juce::Array<BufferSink*> bufferSinks;
+    RealTimeSpinLock bufferSinksMutex;
 
     choc::SmallVector<ChannelLevel, 32> channelLevels;
 

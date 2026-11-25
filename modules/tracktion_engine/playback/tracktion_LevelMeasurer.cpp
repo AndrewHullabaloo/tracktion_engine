@@ -200,6 +200,13 @@ void LevelMeasurer::Client::updateAllChannels (const ChannelLevel* levels, int n
 //==============================================================================
 void LevelMeasurer::processBuffer (juce::AudioBuffer<float>& buffer, int start, int numSamples)
 {
+    if (hasBufferSinks.load (std::memory_order_acquire))
+    {
+        const std::scoped_lock sl (bufferSinksMutex);
+        for (auto* sink : bufferSinks)
+            sink->processAudioBlock (buffer, start, numSamples);
+    }
+
     const std::scoped_lock sl (clientsMutex);
 
     if (clients.isEmpty())
@@ -321,6 +328,21 @@ void LevelMeasurer::removeClient (Client& c)
 {
     const std::scoped_lock sl (clientsMutex);
     clients.removeFirstMatchingValue (&c);
+}
+
+void LevelMeasurer::addBufferSink (BufferSink& s)
+{
+    const std::scoped_lock sl (bufferSinksMutex);
+    if (! bufferSinks.contains (&s))
+        bufferSinks.add (&s);
+    hasBufferSinks.store (! bufferSinks.isEmpty(), std::memory_order_release);
+}
+
+void LevelMeasurer::removeBufferSink (BufferSink& s)
+{
+    const std::scoped_lock sl (bufferSinksMutex);
+    bufferSinks.removeFirstMatchingValue (&s);
+    hasBufferSinks.store (! bufferSinks.isEmpty(), std::memory_order_release);
 }
 
 void LevelMeasurer::setShowMidi (bool show)
