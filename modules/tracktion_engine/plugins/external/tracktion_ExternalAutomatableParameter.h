@@ -54,6 +54,9 @@ public:
             p->addListener (this);
         else
             jassertfalse;
+
+        // Here as refreshParameterList may have replaced the parameter whose states were counted
+        updateNumJuceStates();
     }
 
     void unregisterAsListener()
@@ -119,7 +122,12 @@ public:
     void valueChangedByPlugin()
     {
         if (auto p = getParam())
+        {
+            // snapToState keeps the plugin's own value while this thread sets it (isSettingValueFromPlugin)
+            auto previous = pluginValueThread.exchange (juce::Thread::getCurrentThreadId());
             setParameter (p->getValue(), juce::sendNotification);
+            pluginValueThread.store (previous);
+        }
     }
 
     juce::String getParameterName() const override
@@ -157,31 +165,39 @@ public:
 
     bool isDiscrete() const override
     {
-        return param != nullptr
-                && (param->numberOfStates >= 2 || param->type == "switch");
+        return hasVSTXMLStates() || getNumJuceStates() >= 2;
     }
 
     int getNumberOfStates() const override
     {
-        if (isDiscrete())
+        if (hasVSTXMLStates())
             return (param->numberOfStates >= 2) ? param->numberOfStates : 2;
 
-        return 0;
+        return getNumJuceStates();
     }
 
     float getValueForState (int state) const override
     {
         jassert (state >= 0 && state < getNumberOfStates());
 
-        if (valueType != nullptr && valueType->entries.size() > 0)
+        if (hasVSTXMLStates() && valueType != nullptr && valueType->entries.size() > 0)
             if (const VSTXML::Entry* e = valueType->entries[state])
                 return (e->range.high + e->range.low) / 2.0f;
 
-        return juce::jlimit (0.0f, 1.0f, 1.0f / float (getNumberOfStates() - 1) * float (state));
+        auto numStates = getNumberOfStates();
+
+        if (numStates < 2)
+            return 0.0f;
+
+        return valueForState (state, numStates);
     }
 
     juce::String getLabelForValue (float val) const override
     {
+        if (! hasVSTXMLStates() && hasJuceLabels())
+            if (auto p = getParam())
+                return getJuceLabelForState (*p, p->getAllValueStrings(), getNumJuceStates(), getStateForValue (val));
+
         if (param != nullptr && param->type == "switch")
             return (val >= 0.0f && val < 0.5f) ? TRANS("Off")
                                                : TRANS("On");
@@ -200,7 +216,19 @@ public:
     {
         juce::StringArray labels;
 
-        if (param->type == "switch")
+        if (! hasVSTXMLStates() && hasJuceLabels())
+        {
+            if (auto p = getParam())
+            {
+                // One per state, in state order, empty ones included, so a label's index is its state
+                auto valueStrings = p->getAllValueStrings();
+                auto numStates = getNumJuceStates();
+
+                for (int i = 0; i < numStates; ++i)
+                    labels.add (getJuceLabelForState (*p, valueStrings, numStates, i));
+            }
+        }
+        else if (param != nullptr && param->type == "switch")
         {
             labels.add (TRANS("Off"));
             labels.add (TRANS("On"));
@@ -218,7 +246,7 @@ public:
 
     float snapToState (float val) const override
     {
-        if (isDiscrete())
+        if (hasVSTXMLStates())
         {
             if (valueType != nullptr)
             {
@@ -232,11 +260,26 @@ public:
             return getValueForState (state);
         }
 
+        // The count is loaded once, as this runs on the audio thread and a recount may change it
+        if (auto n = getNumJuceStates(); n >= 2)
+        {
+            // A value the plugin reports itself is kept as it is: it may be off our grid (an LV2 enum's
+            // scale point, a VST3 value its plugin floors to a step), and snapped it would be written back
+            // to the plugin by parameterChanged and could change its state
+            if (isSettingValueFromPlugin())
+                return val;
+
+            return valueForState (juce::jlimit (0, n - 1, juce::roundToInt (val * float (n - 1))), n);
+        }
+
         return val;
     }
 
     bool hasLabels() const override
     {
+        if (! hasVSTXMLStates() && hasJuceLabels())
+            return true;
+
         return (param != nullptr && param->type == "switch")
                  || (valueType != nullptr && valueType->entries.size() > 0
                       && valueType->entries[0]->name.isNotEmpty());
@@ -244,7 +287,7 @@ public:
 
     int getStateForValue (float val) const override
     {
-        if (isDiscrete())
+        if (hasVSTXMLStates())
         {
             if (valueType != nullptr)
             {
@@ -256,6 +299,9 @@ public:
             return juce::roundToInt (std::floor (val * float (getNumberOfStates())));
         }
 
+        if (auto numStates = getNumJuceStates(); numStates >= 2)
+            return juce::jlimit (0, numStates - 1, juce::roundToInt (val * float (numStates - 1)));
+
         return 0;
     }
 
@@ -265,6 +311,101 @@ private:
 
     const VSTXML::Param* param = nullptr;
     const VSTXML::ValueType* valueType = nullptr;
+
+    /** Above this many states a hosted parameter's states are still reported but it has no labels,
+        as each label is a call into the plugin.
+    */
+    static constexpr int maxNumJuceLabels = 128;
+
+    /** Above this many steps a hosted parameter is continuous: counting its states makes two calls into
+        the plugin per state.
+    */
+    static constexpr int maxNumJuceStates = 1024;
+
+    /** updateNumJuceStates' count, read on the audio thread (snapToState, once per call) and written on the
+        message thread.
+    */
+    std::atomic<int> numJuceStates { 0 };
+
+    /** The thread in valueChangedByPlugin, else nullptr. */
+    std::atomic<juce::Thread::ThreadID> pluginValueThread { nullptr };
+
+    bool hasVSTXMLStates() const noexcept
+    {
+        return param != nullptr
+                && (param->numberOfStates >= 2 || param->type == "switch");
+    }
+
+    /** The value of state `state` of `numStates`. */
+    static float valueForState (int state, int numStates) noexcept
+    {
+        return juce::jlimit (0.0f, 1.0f, 1.0f / float (numStates - 1) * float (state));
+    }
+
+    /** The number of states the hosted parameter reports itself, as updateNumJuceStates last counted them,
+        or 0 if it's continuous or its JUCE parameter is gone (processingChanged deletes the instance
+        without a recount).
+    */
+    int getNumJuceStates() const noexcept
+    {
+        return getParam() != nullptr ? numJuceStates.load (std::memory_order_relaxed) : 0;
+    }
+
+    /** Counts the hosted parameter's states, on the message thread. A parameter that is discrete with 2 to
+        maxNumJuceStates steps has that many, unless a state's text does not give that state's value back
+        (an LV2 enum with uneven scale points, or a plugin whose getValueForText can't read its own text):
+        then it has none and stays continuous, as a state we'd write would not be one of the plugin's.
+    */
+    void updateNumJuceStates()
+    {
+        int numStates = 0;
+
+        if (auto p = getParam())
+        {
+            auto numSteps = p->getNumSteps();
+
+            if (p->isDiscrete() && numSteps >= 2 && numSteps <= maxNumJuceStates)
+            {
+                numStates = numSteps;
+
+                for (int i = 0; i < numSteps; ++i)
+                {
+                    auto value = valueForState (i, numSteps);
+
+                    // Written so that a NaN fails
+                    if (! (std::abs (p->getValueForText (p->getText (value, 1024)) - value) <= 1.0e-4f))
+                    {
+                        numStates = 0;
+                        break;
+                    }
+                }
+            }
+        }
+
+        numJuceStates.store (numStates, std::memory_order_relaxed);
+    }
+
+    /** True on the thread in valueChangedByPlugin, while it sets the plugin's own value. */
+    bool isSettingValueFromPlugin() const noexcept
+    {
+        return pluginValueThread.load() == juce::Thread::getCurrentThreadId();
+    }
+
+    bool hasJuceLabels() const
+    {
+        auto numStates = getNumJuceStates();
+        return numStates >= 2 && numStates <= maxNumJuceLabels;
+    }
+
+    /** State `state`'s label, given the parameter's getAllValueStrings and its number of states. */
+    static juce::String getJuceLabelForState (juce::AudioProcessorParameter& p, const juce::StringArray& valueStrings,
+                                              int numStates, int state)
+    {
+        if (valueStrings.size() == numStates)
+            return valueStrings[state];
+
+        return p.getText (valueForState (state, numStates), 1024);
+    }
 
     juce::AudioPluginInstance* getPlugin() const noexcept
     {
