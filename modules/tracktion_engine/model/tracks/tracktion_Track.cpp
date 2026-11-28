@@ -604,6 +604,11 @@ void Track::valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier
         }
         else if (i == IDs::process)
         {
+            // `processing`'s own listener may not have run yet: ValueTree calls its listening trees in address
+            // order (SortedSet, juce_ValueTree.cpp:634), and `state` is declared before `processing`, so without
+            // this every plugin got the track's previous value (one write behind).
+            processing.forceUpdateOfCachedValue();
+
             juce::Array<Track*> tracks;
             tracks.add (this);
             tracks.addArray (getAllSubTracks (true));
