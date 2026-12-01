@@ -1385,12 +1385,14 @@ struct PluginUnloadInhibitor    : private juce::Timer
 
     void load()
     {
-        callBlockingCatching ([this] { plugin->setProcessingEnabled (true); callback(); });
+        // Not Plugin::setProcessingEnabled: its CachedValue writes IDs::process with the Edit's UndoManager, so every
+        // load and unload of a clip effect's plugin (each render, each hash) was an undo step of its own.
+        callBlockingCatching ([this] { plugin->state.setProperty (IDs::process, true, nullptr); callback(); });
     }
 
     void unload()
     {
-        callBlockingCatching ([this] { plugin->setProcessingEnabled (false); callback(); });
+        callBlockingCatching ([this] { plugin->state.setProperty (IDs::process, false, nullptr); callback(); });
     }
 
     int count = 0;
@@ -1461,7 +1463,7 @@ juce::ReferenceCountedObjectPtr<ClipEffect::ClipEffectRenderJob> PluginEffect::c
     auto job = AudioNodeRenderJob::create (edit.engine, getDestinationFile(), sourceFile, blockSize);
 
     if (plugin != nullptr)
-        plugin->setProcessingEnabled (true);
+        plugin->state.setProperty (IDs::process, true, nullptr); // without undo, as PluginUnloadInhibitor::load
 
     if (pluginUnloadInhibitor != nullptr)
         pluginUnloadInhibitor->increaseForJob (30 * 1000, job);

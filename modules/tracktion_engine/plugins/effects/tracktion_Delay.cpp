@@ -98,6 +98,20 @@ void DelayPlugin::applyToBuffer (const PluginRenderContext& fc)
     zeroDenormalisedValuesIfNeeded (*fc.destBuffer);
 }
 
+double DelayPlugin::getTailLength() const
+{
+    const double lengthSeconds = lengthMs.get() / 1000.0;
+    const float feedback = feedbackDb->getCurrentValue();
+
+    if (feedback <= getMinDelayFeedbackDb())
+        return lengthSeconds; // applyToBuffer's feedbackGain is 0: one echo
+
+    if (feedback >= 0.0f)
+        return std::numeric_limits<double>::infinity();
+
+    return lengthSeconds * (1.0 + std::ceil (96.0 / -feedback));
+}
+
 void DelayPlugin::restorePluginStateFromValueTree (const juce::ValueTree& v)
 {
     copyPropertiesToCachedValues (v, feedbackValue, mixValue, lengthMs);

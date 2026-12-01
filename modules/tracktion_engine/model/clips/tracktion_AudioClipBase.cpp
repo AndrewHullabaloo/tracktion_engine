@@ -1915,6 +1915,7 @@ void AudioClipBase::renderSource()
                 renderJob->removeListener (this);
 
             renderJob = getRenderJob (audioFile);
+            renderJobCancelled = false;
 
             if (renderJob != nullptr)
                 renderJob->addListener (this);
@@ -2475,7 +2476,9 @@ void AudioClipBase::jobFinished (RenderManager::Job& job, bool completedOk)
 
     if (&job == renderJob.get())
     {
-        lastRenderJobFailed = ! completedOk;
+        // A job this clip cancelled (cancelCurrentRender: an effect changed, its source is out of date) didn't fail;
+        // only a render that ran and failed stops further attempts until markAsDirty
+        lastRenderJobFailed = ! completedOk && ! std::exchange (renderJobCancelled, false);
         renderJob->removeListener (this);
         renderJob = nullptr;
 
@@ -2493,7 +2496,10 @@ void AudioClipBase::createNewProxyAsync()
 void AudioClipBase::cancelCurrentRender()
 {
     if (renderJob != nullptr)
+    {
+        renderJobCancelled = true;
         renderJob->cancelJob();
+    }
 }
 
 void AudioClipBase::timerCallback()

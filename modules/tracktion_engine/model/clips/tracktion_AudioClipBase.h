@@ -760,6 +760,7 @@ protected:
     PluginList pluginList;
 
     bool lastRenderJobFailed = false;
+    bool renderJobCancelled = false; // cancelCurrentRender cancelled renderJob: its jobFinished is no failure
 
     RenderManager::Job::Ptr renderJob;
     AudioFile lastProxy;

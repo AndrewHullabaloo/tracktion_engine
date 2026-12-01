@@ -73,6 +73,9 @@ public:
 
     void restorePluginStateFromValueTree (const juce::ValueTree&) override;
 
+    /** Until an echo is 96 dB under the first: one delay length with no feedback, infinite at 0 dB feedback. */
+    double getTailLength() const override;
+
     juce::CachedValue<float> feedbackValue, mixValue;
     juce::CachedValue<int> lengthMs;
 
