@@ -136,7 +136,14 @@ AudioTrack* TrackOutput::getDestinationTrack() const
 {
     if (destTrackID.isValid())
     {
-        auto t = findTrackForID (owner.edit, destTrackID);
+        // The Edit's track cache first: findTrackForID walks every track, and this is asked for every pair of tracks
+        // on each solo or mute change (Edit::updateMuteSoloStatuses, AudioTrack::getInputTracks, feedsInto). The cache
+        // may hold a Track the Edit no longer holds, or miss one whose ID a removed Track shared (EditItemCache), so a
+        // track found there counts only if its state is in the Edit's tree, and a miss falls back to the walk.
+        auto t = owner.edit.trackCache.findItem (destTrackID);
+
+        if (t == nullptr || ! t->state.isAChildOf (owner.edit.state))
+            t = findTrackForID (owner.edit, destTrackID);
 
         if (t != &owner) // recursion check
             return dynamic_cast<AudioTrack*> (t);
