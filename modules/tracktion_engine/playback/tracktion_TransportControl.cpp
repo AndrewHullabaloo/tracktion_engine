@@ -332,14 +332,23 @@ private:
             }
             else if (i == IDs::rewindButtonDown)
             {
-                fastForwardButtonDown = false;
+                // A press lets go of the other button, if it is down. Writing it unconditionally re-entered this
+                // listener for it, which let go of this one: the first press on a new transport, or one while the
+                // other was held, did nothing.
                 rewindButtonDown.forceUpdateOfCachedValue();
+
+                if (rewindButtonDown.get() && fastForwardButtonDown.get())
+                    fastForwardButtonDown = false;
+
                 transport.performRewindButtonChanged();
             }
             else if (i == IDs::fastForwardButtonDown)
             {
-                rewindButtonDown = false;
                 fastForwardButtonDown.forceUpdateOfCachedValue();
+
+                if (fastForwardButtonDown.get() && rewindButtonDown.get())
+                    rewindButtonDown = false;
+
                 transport.performFastForwardButtonChanged();
             }
             else if (i == IDs::nudgeLeftCount)

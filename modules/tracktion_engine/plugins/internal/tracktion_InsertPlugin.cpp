@@ -221,6 +221,11 @@ void InsertPlugin::valueTreePropertyChanged (juce::ValueTree& v, const juce::Ide
 
         if (update (outputDevice) || update (inputDevice))
             updateDeviceTypes();
+
+        // The graph builder leaves a bypassed insert out (createPluginNodeForList) and InsertNode has no bypass of its
+        // own, so bypassing or enabling one while playing does nothing until the graph is rebuilt: rebuild it now.
+        if (i == IDs::enabled)
+            edit.restartPlayback();
     }
 
     Plugin::valueTreePropertyChanged (v, i);

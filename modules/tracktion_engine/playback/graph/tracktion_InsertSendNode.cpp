@@ -59,8 +59,11 @@ tracktion::graph::NodeProperties InsertNode::getNodeProperties()
     if (sendNode)
         props.latencyNumSamples += sendNode->getLatencyAtInput();
 
-    if (props.nodeID != 0)
-        hash_combine (props.nodeID, static_cast<size_t> (5738295899482615961ul)); // "InsertNode"
+    // The return is a live input, whose node has no ID (WaveInputDeviceNode), so the insert's own ID names this node,
+    // as a PluginNode's plugin does. Without it, an insert last in a track's chain (after the level meter, which keeps a
+    // 0 ID) gives the track's TrackMutingNode an input with no ID, which it asserts against.
+    hash_combine (props.nodeID, static_cast<size_t> (owner.itemID.getRawID()));
+    hash_combine (props.nodeID, static_cast<size_t> (5738295899482615961ul)); // "InsertNode"
 
     return props;
 }
