@@ -1330,15 +1330,20 @@ void WarpTimeEffect::editFinishedLoading()
 //==============================================================================
 struct PluginUnloadInhibitor    : private juce::Timer
 {
-    PluginUnloadInhibitor (Plugin::Ptr p, std::function<void (void)> cb)
+    /** `cb (true)` attaches the effect to the plugin's parameters, `cb (false)` detaches it. */
+    PluginUnloadInhibitor (Plugin::Ptr p, std::function<void (bool attach)> cb)
         : plugin (p), callback (std::move (cb))
     {
         if (plugin->isProcessingEnabled())
-            callback();
+            callback (true);
     }
 
     ~PluginUnloadInhibitor() override
     {
+        // Detached whatever the count: the effect goes with this, and a parameter that outlives it (an
+        // ExternalPlugin's dry and wet are its members) would otherwise call it after it is freed.
+        callback (false);
+
         if (count > 0)
             unload();
     }
@@ -1387,18 +1392,21 @@ struct PluginUnloadInhibitor    : private juce::Timer
     {
         // Not Plugin::setProcessingEnabled: its CachedValue writes IDs::process with the Edit's UndoManager, so every
         // load and unload of a clip effect's plugin (each render, each hash) was an undo step of its own.
-        callBlockingCatching ([this] { plugin->state.setProperty (IDs::process, true, nullptr); callback(); });
+        callBlockingCatching ([this] { plugin->state.setProperty (IDs::process, true, nullptr); callback (true); });
     }
 
     void unload()
     {
-        callBlockingCatching ([this] { plugin->state.setProperty (IDs::process, false, nullptr); callback(); });
+        // Detached before the write: unloading an ExternalPlugin clears its parameter list
+        // (ExternalPlugin::processingChanged), and a detach after it found no parameters, leaving the effect a
+        // listener of the dry and wet parameters, which outlive the unload.
+        callBlockingCatching ([this] { callback (false); plugin->state.setProperty (IDs::process, false, nullptr); });
     }
 
     int count = 0;
     Plugin::Ptr plugin;
     juce::ReferenceCountedArray<AudioNodeRenderJob> jobs;
-    std::function<void()> callback;
+    std::function<void (bool attach)> callback;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginUnloadInhibitor)
 };
@@ -1428,19 +1436,21 @@ PluginEffect::PluginEffect (const juce::ValueTree& v, ClipEffects& o)
 
     if (plugin != nullptr)
     {
-        auto loadCallback = [this]()
+        // Told whether to attach or detach, not left to read the processing state: an unload detaches before the
+        // parameters go (PluginUnloadInhibitor::unload), and the inhibitor's destructor detaches before this goes.
+        auto loadCallback = [this] (bool attach)
         {
             if (plugin != nullptr)
             {
-                if (plugin->isProcessingEnabled())
+                for (int i = 0; i < plugin->getNumAutomatableParameters(); i++)
                 {
-                    for (int i = 0; i < plugin->getNumAutomatableParameters(); i++)
-                        plugin->getAutomatableParameter (i)->addListener (this);
-                }
-                else
-                {
-                    for (int i = 0; i < plugin->getNumAutomatableParameters(); i++)
-                        plugin->getAutomatableParameter (i)->removeListener (this);
+                    if (auto param = plugin->getAutomatableParameter (i))
+                    {
+                        if (attach)
+                            param->addListener (this);
+                        else
+                            param->removeListener (this);
+                    }
                 }
             }
         };

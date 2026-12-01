@@ -404,9 +404,19 @@ bool Plugin::isClipEffectPlugin() const
 void Plugin::valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier& i)
 {
     if (i == IDs::process)
+    {
+        // `processing`'s own listener may not have run yet: ValueTree calls its listening trees in address order
+        // (SortedSet, juce_ValueTree.cpp:634), and `state` is declared before `processing`, so without this
+        // processingChanged read the value before the write (one write behind), as Track::valueTreePropertyChanged
+        // found. A clip effect's plugin is loaded and unloaded by writing `process` (PluginUnloadInhibitor,
+        // PluginEffect::createRenderJob), so a hosted plugin effect never loaded and its unloads loaded it.
+        processing.forceUpdateOfCachedValue();
         processingChanged();
+    }
     else
+    {
         valueTreeChanged();
+    }
 }
 
 void Plugin::valueTreeChanged()
