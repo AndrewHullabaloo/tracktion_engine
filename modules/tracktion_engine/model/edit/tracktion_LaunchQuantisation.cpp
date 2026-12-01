@@ -96,9 +96,12 @@ LaunchQType fromBarFraction (double f) noexcept
 {
     auto ret = LaunchQType::bar;
 
+    // A fraction read back from a saved Edit keeps only the digits the XML writer gave it (juce serialiseDouble: 16
+    // decimal places from 0.1 up, 17 below), which loses the last bit of 1/4 T and 1/64 T. The grid fractions are far
+    // more than a billionth apart, so this tolerance can't confuse two of them.
     magic_enum::enum_for_each<LaunchQType> ([f, &ret] (auto t)
     {
-        if (juce::approximatelyEqual (f, toBarFraction (t)))
+        if (juce::approximatelyEqual (f, toBarFraction (t), juce::Tolerance<double>{}.withRelative (1.0e-9)))
         {
             ret = t;
             return;
