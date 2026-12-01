@@ -346,6 +346,9 @@ private:
 
     void createComp (const juce::ValueTree& takeTree);
 
+    /** Adds to `dest` the events of the comp whose sections `takeTree` holds, from the takes' sequences. */
+    void buildComp (const juce::ValueTree& takeTree, MidiList& dest, juce::UndoManager*);
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MidiCompManager)
 };
 

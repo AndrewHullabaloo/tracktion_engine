@@ -72,7 +72,14 @@ void WaveAudioClip::sourceMediaChanged()
     AudioClipBase::sourceMediaChanged();
 
     if (compManager != nullptr && isCurrentTakeComp())
+    {
         setCurrentSourceFile (compManager->getCurrentCompFile());
+
+        // The source can make a comp current without setCurrentTake (an undo, a redo): its render may have been dropped
+        // meanwhile (WaveCompManager::timerCallback deletes it when it fires with a plain take current), so render it
+        // again if so. Writes nothing to the tree while the comp's sections are in order and in range.
+        compManager->triggerCompRender();
+    }
 
     sourceLength = 0s;
     markAsDirty();
@@ -248,7 +255,9 @@ int WaveAudioClip::getCurrentTake() const
         currentTakeIndex = -1;
 
         auto takesTree = getTakesTree();
-        auto pid = sourceFileReference.getSourceProjectItemRef().toString();
+        // The source as written (an ID, or a path), as setCurrentTake writes it from the take's: getSourceProjectItemRef
+        // is empty for a path outside a Project.
+        auto pid = sourceFileReference.source.get();
 
         for (int i = takesTree.getNumChildren(); --i >= 0;)
         {
@@ -277,10 +286,12 @@ void WaveAudioClip::invalidateCurrentTake (const juce::ValueTree& parentState) n
 void WaveAudioClip::valueTreePropertyChanged (juce::ValueTree& treeWhosePropertyHasChanged,
                                               const juce::Identifier& property)
 {
-    AudioClipBase::valueTreePropertyChanged (treeWhosePropertyHasChanged, property);
-
+    // Before the base class: a source change calls sourceMediaChanged, which asks getCurrentTake whether a comp now
+    // plays, and on an undo or redo nothing else has invalidated the take found before the change.
     if (property == IDs::source)
         invalidateCurrentTake();
+
+    AudioClipBase::valueTreePropertyChanged (treeWhosePropertyHasChanged, property);
 }
 
 void WaveAudioClip::valueTreeChildAdded (juce::ValueTree& p, juce::ValueTree& c)
@@ -316,7 +327,12 @@ void WaveAudioClip::setCurrentTake (int takeIndex)
     auto mo = edit.engine.getProjectManager().getProjectItem (takeSourceRef);
     invalidateCurrentTake();
 
-    if (mo != nullptr || getCompManager().isTakeComp (takeIndex))
+    // A take kept as a file path has no ProjectItem: WaveInputDevice adds loop-recording takes that way (addTake (File))
+    // when the Edit is in no Project. It is a take for as long as its file is there.
+    const bool isFileTake = ! takeSourceRef.isProjectItemID()
+                             && SourceFileReference::findFileFromString (edit, takeSourceRef.toString()).existsAsFile();
+
+    if (mo != nullptr || isFileTake || getCompManager().isTakeComp (takeIndex))
         sourceFileReference.setToProjectFileReference (takeSourceRef);
     else
         takesTree.removeChild (take, getUndoManager());

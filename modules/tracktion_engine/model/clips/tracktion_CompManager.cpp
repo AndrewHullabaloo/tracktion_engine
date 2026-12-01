@@ -628,9 +628,10 @@ void CompFactory::removeComp (CompManager& cm)
 //==============================================================================
 struct WaveCompManager::CompRenderContext
 {
-    CompRenderContext (Engine& e, const juce::Array<ProjectItemRef> takesRefs_, const juce::ValueTree& takeTree_, int activeTakeIndex_,
+    CompRenderContext (Engine& e, const juce::Array<ProjectItemRef> takesRefs_, juce::Array<juce::File> takeFiles_,
+                       const juce::ValueTree& takeTree_, int activeTakeIndex_,
                        double sourceTimeMultiplier_, double offset_, double maxLength_, double xFade)
-        : engine (e), takesRefs (takesRefs_), takeTree (takeTree_.createCopy()),
+        : engine (e), takesRefs (takesRefs_), takeFiles (std::move (takeFiles_)), takeTree (takeTree_.createCopy()),
           activeTakeIndex (activeTakeIndex_),
           sourceTimeMultiplier (sourceTimeMultiplier_), offset (offset_), maxLength (maxLength_), crossfadeLength (xFade)
     {
@@ -638,6 +639,7 @@ struct WaveCompManager::CompRenderContext
 
     Engine& engine;
     juce::Array<ProjectItemRef> takesRefs;
+    juce::Array<juce::File> takeFiles; // each take's file, resolved on the message thread (getSourceFileForTake)
     const juce::ValueTree takeTree;
     const int activeTakeIndex;
     const double sourceTimeMultiplier, offset, maxLength, crossfadeLength;
@@ -957,8 +959,8 @@ ProjectItemRef WaveCompManager::getProjectItemRefForTake (int takeIndex) const
 
 AudioFile WaveCompManager::getSourceFileForTake (int takeIndex) const
 {
-    auto& e = clip.edit.engine;
-    return AudioFile (e, e.getProjectManager().findSourceFile (getProjectItemRefForTake (takeIndex)));
+    // As the clip's own source resolves: a ProjectItemID through the ProjectManager, a path through the Edit.
+    return AudioFile (clip.edit.engine, SourceFileReference::findFileFromString (clip.edit, getProjectItemRefForTake (takeIndex).toString()));
 }
 
 juce::File WaveCompManager::getDefaultTakeFile (int takeIndex) const
@@ -1071,7 +1073,11 @@ WaveCompManager::CompRenderContext* WaveCompManager::createRenderContext() const
 {
     const double xFadeMs = clip.edit.engine.getPropertyStorage().getProperty (SettingID::compCrossfadeMs, 20.0);
 
-    return new CompRenderContext (clip.edit.engine, clip.getTakes(), getActiveTakeTree(), getActiveTakeIndex(),
+    juce::Array<juce::File> takeFiles;
+    for (int i = 0; i < clip.getTakes().size(); ++i)
+        takeFiles.add (getSourceFileForTake (i).getFile());
+
+    return new CompRenderContext (clip.edit.engine, clip.getTakes(), std::move (takeFiles), getActiveTakeTree(), getActiveTakeIndex(),
                                   getSourceTimeMultiplier(), getOffset(), getMaxCompLength(), xFadeMs / 1000.0);
 }
 
@@ -1110,7 +1116,7 @@ bool WaveCompManager::renderTake (CompRenderContext& context, Edit& edit, AudioF
             const auto takeRef = context.takesRefs[takeIndex];
             jassert (takeRef.isValid());
 
-            auto takeFile = AudioFile (context.engine, context.engine.getProjectManager().findSourceFile (takeRef));
+            auto takeFile = AudioFile (context.engine, context.takeFiles[takeIndex]);
 
             auto node = tracktion::graph::makeNode<WaveNode> (takeFile, totalRange, TimeDuration(), TimeRange(), LiveClipLevel(), 1.0,
                                                               ChannelConfiguration::discreteChannels (takeFile.getInfo().numChannels),
@@ -1253,9 +1259,9 @@ private:
         // just use the first existing take as the basis for the comp render
         juce::File takeFile;
 
-        for (auto& takeRef : context->takesRefs)
+        for (auto& file : context->takeFiles)
         {
-            takeFile = engine.getProjectManager().findSourceFile (takeRef);
+            takeFile = file;
 
             if (takeFile.existsAsFile())
                 break;
@@ -1328,7 +1334,12 @@ void WaveCompManager::timerCallback()
     }
     else if (! isComp)
     {
+        // A plain take is current (the timer can fire after one is chosen, within its delay of a comp change): the
+        // clip plays the take's own file, set by WaveAudioClip::sourceMediaChanged. Pointing it at a comp cache file
+        // named for this take's hash, which is never rendered, would leave it silent.
         lastHash = 0;
+        lastCompFile = AudioFile (clip.edit.engine);
+        return;
     }
 
     if (clip.getCurrentSourceFile() != lastCompFile.getFile())
@@ -1505,8 +1516,39 @@ void MidiCompManager::createComp (const juce::ValueTree& takeTree)
     {
         jassert (dest->isCompList());
         auto um = getUndoManager();
-        dest->clear (um);
 
+        // Built off the undo history first, and written only if it differs from what the comp take holds: an undo or
+        // redo restores the sections and the comp's events together (one step wrote both), and the RenderTrigger then
+        // rebuilds the same events. Clearing and re-adding them would be an undo step of its own after the undo, and
+        // making it clears the redo history.
+        MidiList built;
+        buildComp (takeTree, built, nullptr);
+
+        const auto sameEvents = [] (const juce::ValueTree& a, const juce::ValueTree& b)
+        {
+            if (a.getNumChildren() != b.getNumChildren())
+                return false;
+
+            for (int i = 0; i < a.getNumChildren(); ++i)
+                if (! a.getChild (i).isEquivalentTo (b.getChild (i)))
+                    return false;
+
+            return true;
+        };
+
+        if (! sameEvents (built.state, dest->state))
+        {
+            dest->clear (um);
+            buildComp (takeTree, *dest, um);
+        }
+
+        dest->setCompList (true);
+    }
+}
+
+void MidiCompManager::buildComp (const juce::ValueTree& takeTree, MidiList& dest, juce::UndoManager* um)
+{
+    {
         const auto numSegments = takeTree.getNumChildren();
         const auto numTakes = getNumTakes();
         const auto loopStart = toDuration (clip.getLoopStartBeats());
@@ -1538,7 +1580,7 @@ void MidiCompManager::createComp (const juce::ValueTree& takeTree)
                             MidiNote newNote (n->state.createCopy());
                             newRange = newRange + loopStart;
                             newNote.setStartAndLength (newRange.getStart(), newRange.getLength(), nullptr);
-                            dest->addNote (newNote, um);
+                            dest.addNote (newNote, um);
                         }
                     }
 
@@ -1550,7 +1592,7 @@ void MidiCompManager::createComp (const juce::ValueTree& takeTree)
                             break;
 
                         if (b > startBeat)
-                            dest->addControllerEvent (b + loopStart, e->getType(), e->getControllerValue(), e->getMetadata(), um);
+                            dest.addControllerEvent (b + loopStart, e->getType(), e->getControllerValue(), e->getMetadata(), um);
                     }
 
                     for (auto e : src->getSysexEvents())
@@ -1561,7 +1603,7 @@ void MidiCompManager::createComp (const juce::ValueTree& takeTree)
                             break;
 
                         if (b > startBeat)
-                            dest->addSysExEvent (e->getMessage(), b + loopStart, um);
+                            dest.addSysExEvent (e->getMessage(), b + loopStart, um);
                     }
                 }
                 else
@@ -1572,8 +1614,6 @@ void MidiCompManager::createComp (const juce::ValueTree& takeTree)
 
             startBeat = endBeat;
         }
-
-        dest->setCompList (true);
     }
 }
 
