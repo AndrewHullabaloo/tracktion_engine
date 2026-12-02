@@ -15,11 +15,7 @@ namespace tracktion::inline engine {
 //==============================================================================
 struct SpeedRampWaveNode::PerChannelState
 {
-    PerChannelState()    { resampler.reset(); }
-
-    juce::LagrangeInterpolator resampler;
     float lastSample = 0;
-    bool resamplerNeedsPriming = true;
 };
 
 
@@ -117,11 +113,14 @@ void SpeedRampWaveNode::process (ProcessContext& pc)
 }
 
 //==============================================================================
-int64_t SpeedRampWaveNode::editTimeToFileSample (TimePosition editTime) const noexcept
+double SpeedRampWaveNode::filePositionAt (double timelineSample) const noexcept
 {
-    editTime = juce::jlimit (speedFadeDescription.inTimeRange.getStart(),
-                             speedFadeDescription.outTimeRange.getEnd(),
-                             editTime);
+    // The speed ramp warps edit time, then the clip maps it to the file. A function of the timeline position alone,
+    // unrounded, so every block computes the same position for the same frame (utils::FivePointLagrange, in
+    // tracktion_WaveNode.cpp, which the unity build includes first, interpolates it)
+    auto editTime = juce::jlimit (speedFadeDescription.inTimeRange.getStart(),
+                                  speedFadeDescription.outTimeRange.getEnd(),
+                                  TimePosition::fromSeconds (timelineSample / outputSampleRate));
 
     if (! speedFadeDescription.inTimeRange.isEmpty()
         && speedFadeDescription.inTimeRange.containsInclusive (editTime))
@@ -148,10 +147,7 @@ int64_t SpeedRampWaveNode::editTimeToFileSample (TimePosition editTime) const no
         jassert (speedFadeDescription.outTimeRange.containsInclusive (editTime));
     }
 
-    // N.B. floor rather than truncate so times before the clip start (which happen when a
-    // block straddles it) round to the nearest sample like all the others
-    return (int64_t) std::floor ((editTime - (editPosition.getStart() - offset)).inSeconds()
-                                  * originalSpeedRatio * audioFileSampleRate + 0.5);
+    return (editTime - (editPosition.getStart() - offset)).inSeconds() * originalSpeedRatio * audioFileSampleRate;
 }
 
 bool SpeedRampWaveNode::updateFileSampleRate()
@@ -187,28 +183,32 @@ void SpeedRampWaveNode::processSection (ProcessContext& pc, juce::Range<int64_t>
     if (audioFileSampleRate == 0.0 && ! updateFileSampleRate())
         return;
 
-    const auto fileStart       = editTimeToFileSample (sectionEditTime.getStart());
-    const auto fileEnd         = editTimeToFileSample (sectionEditTime.getEnd());
-    const auto numFileSamples  = (int) (fileEnd - fileStart);
-
-    if (numFileSamples <= 3)
-    {
-        playedLastBlock = false;
-        return;
-    }
-
-    reader->setReadPosition (fileStart);
-
     auto destBuffer = pc.buffers.audio;
     auto numSamples = destBuffer.getNumFrames();
     auto numChannels = (choc::buffer::ChannelCount) destChannels.size();
     assert (pc.buffers.audio.getNumChannels() == numChannels);
 
-    // The resampler's output lags its input by its base latency, so read that many extra
-    // frames and feed the resampler from that far in. After a reset, the skipped frames
-    // prime its history so the first output frame lines up with fileStart
-    constexpr int resamplerLatency = static_cast<int> (juce::LagrangeInterpolator::getBaseLatency());
-    const auto numFileSamplesToRead = numFileSamples + resamplerLatency + 2;
+    if (timelineRange.getLength() <= 0 || numSamples == 0)
+        return;
+
+    // Where each frame plays the file, as WaveNode::processSection does it: frame i is timeline sample start + i * step,
+    // and plays the file at filePositionAt that sample (the speed ramp's warp, unrounded), interpolated from the five
+    // file samples around it. Nothing is carried from one block to the next, so a frame plays the same audio whichever
+    // block it falls in. (Before, each block's ends were rounded to whole file samples and stretched over the block at
+    // one speed, by a resampler carrying its own position across blocks, so the ramp was a series of straight pieces
+    // with corners at the block boundaries, and its timing moved with them.)
+    const auto timelineStart = (double) timelineRange.getStart();
+    const auto timelineStep = (double) timelineRange.getLength() / (double) numSamples;
+    const auto positionOf = [&] (choc::buffer::FrameCount frame)
+    {
+        return filePositionAt (timelineStart + (double) frame * timelineStep);
+    };
+
+    // Two file samples before the first frame's position and two after the last's (the warp never runs backwards)
+    const auto readStart = (int64_t) std::floor (positionOf (0)) - 2;
+    const auto numFileSamplesToRead = (int) ((int64_t) std::floor (positionOf (numSamples - 1)) + 3 - readStart);
+
+    reader->setReadPosition (readStart);
 
     AudioScratchBuffer fileData ((int) numChannels, numFileSamplesToRead);
 
@@ -245,10 +245,14 @@ void SpeedRampWaveNode::processSection (ProcessContext& pc, juce::Range<int64_t>
         gains[1] *= 0.4f;
     }
 
-    auto ratio = numFileSamples / (double) numSamples;
-
-    if (ratio <= 0.0)
-        return;
+    // Near the ramp's still end the file plays too slowly to hear as anything but rumble. Before, a whole block went
+    // silent once its average speed was under 0.05 file samples a frame, and the first block over it faded in across
+    // the block, so where the sound started moved with the blocks. Now each frame's level follows its own speed: silent
+    // under 0.05, full from 0.1, linear between.
+    const auto audibility = [] (double fileSamplesPerFrame)
+    {
+        return (float) juce::jlimit (0.0, 1.0, fileSamplesPerFrame / 0.05 - 1.0);
+    };
 
     jassert ((int) numChannels <= channelState.size()); // this should always have been made big enough
 
@@ -258,16 +262,19 @@ void SpeedRampWaveNode::processSection (ProcessContext& pc, juce::Range<int64_t>
         {
             const auto src = fileData.buffer.getReadPointer ((int) channel);
             const auto dest = destBuffer.getChannel (channel).data.data;
+            const auto gain = gains[channel & 1];
 
             auto& state = *channelState.getUnchecked ((int) channel);
+            auto position = positionOf (0);
 
-            if (std::exchange (state.resamplerNeedsPriming, false))
+            for (choc::buffer::FrameCount i = 0; i < numSamples; ++i)
             {
-                float discarded[resamplerLatency];
-                state.resampler.process (1.0, src, discarded, resamplerLatency);
+                const auto next = positionOf (i + 1);
+                const auto whole = std::floor (position);
+                const utils::FivePointLagrange at ((float) (position - whole));
+                dest[i] += gain * audibility (next - position) * at (src + ((int64_t) whole - readStart));
+                position = next;
             }
-
-            state.resampler.processAdding (ratio, src + resamplerLatency, dest, (int) numSamples, gains[channel & 1]);
 
             if (lastSampleFadeLength > 0)
             {
@@ -284,35 +291,6 @@ void SpeedRampWaveNode::processSection (ProcessContext& pc, juce::Range<int64_t>
         {
             destBuffer.getChannel (channel).clear();
         }
-    }
-
-    // If the ratio goes below 0.05, this will be too low to hear so fade out the block if it was played
-    // If this is the first block, fade it in
-    if (ratio < 0.05)
-    {
-        if (! playedLastBlock)
-        {
-            destBuffer.clear();
-            return;
-        }
-
-        auto bufferRef = tracktion::graph::toAudioBuffer (destBuffer);
-        bufferRef.applyGainRamp (0, bufferRef.getNumSamples(),
-                                 1.0f, 0.0f);
-
-        playedLastBlock = false;
-        return;
-    }
-    else
-    {
-        if (! playedLastBlock)
-        {
-            auto bufferRef = tracktion::graph::toAudioBuffer (destBuffer);
-            bufferRef.applyGainRamp (0, bufferRef.getNumSamples(),
-                                     0.0f, 1.0f);
-        }
-
-        playedLastBlock = true;
     }
 
 

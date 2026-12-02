@@ -80,10 +80,9 @@ private:
 
     struct PerChannelState;
     juce::OwnedArray<PerChannelState> channelState;
-    bool playedLastBlock = false;
 
     //==============================================================================
-    int64_t editTimeToFileSample (TimePosition) const noexcept;
+    double filePositionAt (double timelineSample) const noexcept;
     bool updateFileSampleRate();
     void processSection (ProcessContext&, juce::Range<int64_t> timelineRange);
 

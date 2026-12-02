@@ -461,24 +461,24 @@ public:
 
     SampleCount getPosition() override
     {
-        return getReadPosition();
+        return toSamples (TimePosition::fromSeconds (sourcePosition / sourceSampleRate), destSampleRate);
     }
 
     void setPosition (SampleCount t) override
     {
-        if (std::abs (t - getReadPosition()) <= 1)
-            return;
-
-        readPosition = (double) t;
-
-        source->setPosition (TimePosition::fromSamples (t, destSampleRate));
-
-        src_reset (src_state);
+        setPosition (TimePosition::fromSamples (t, destSampleRate));
     }
 
+    /** Within a frame of where the stream is (each block's own start, to rounding), the stream carries on: libsamplerate
+        keeps the exact phase from frame to frame. Anywhere else, it starts again (startStreamAt). */
     void setPosition (TimePosition t) override
     {
-        setPosition (toSamples (t, destSampleRate));
+        const auto target = t.inSeconds() * sourceSampleRate;
+
+        if (streaming && std::abs (target - sourcePosition) <= sampleRatio * speedRatio)
+            return;
+
+        startStreamAt (target);
     }
 
     double getSampleRate() override
@@ -506,7 +506,26 @@ public:
 
     bool readSamples (choc::buffer::ChannelArrayView<float>& destBuffer) override
     {
+        if (! streaming)
+            startStreamAt (sourcePosition);
+
+        // Make and drop the frames before the one asked for (startStreamAt)
+        while (framesToDrop > 0)
+        {
+            const auto numToDrop = std::min ((choc::buffer::FrameCount) framesToDrop, chunkSize);
+
+            if (! readChunk (droppedFrames.getView().getStart (numToDrop)))
+                return false;
+
+            framesToDrop -= (int) numToDrop;
+        }
+
         const auto numFramesToDo = destBuffer.getNumFrames();
+        sourcePosition += numFramesToDo * sampleRatio * speedRatio;
+
+        if (numFramesToDo == 0)
+            return true;
+
         choc::buffer::FrameCount startFrame = 0;
         auto framesRemaining = numFramesToDo;
 
@@ -547,13 +566,52 @@ public:
     choc::buffer::InterleavedBuffer<float> interleavedInputScratchBuffer    { choc::buffer::createInterleavedBuffer (numChannels, chunkSize, [] { return 0.0f; }) };
     choc::buffer::InterleavedBuffer<float> interleavedOutputScratchBuffer   { interleavedInputScratchBuffer };
 
-    double speedRatio = 1.0, readPosition = 0.0;
+    choc::buffer::ChannelArrayBuffer<float> droppedFrames                   { choc::buffer::createChannelArrayBuffer (numChannels, chunkSize, [] { return 0.0f; }) };
+
+    double speedRatio = 1.0;
+    double sourcePosition = 0.0;    // the source position of the next frame returned, in source samples (fractional)
+    bool streaming = false;         // false until the first start, so it starts where it's asked to
+    int framesToDrop = 0;           // frames made before the one asked for, to drop on the next read
     float gains[2] = { 1.0f, 1.0f };
     bool failedToRead = false;
 
-    SampleCount getReadPosition() const
+    /** The most frames startStreamAt makes and drops to start on a whole source sample. The fractions of a grid of frames
+        repeat every q frames, ratio = p / q in lowest terms: q is 147 or 160 for 44.1 against 48 kHz, 320 for 44.1
+        against 96 kHz and 640 for 44.1 against 192 kHz, so every pair of the rates Omni renders at is under this. At
+        most this many frames of extra work, once per jump. */
+    static constexpr int maxPreRollFrames = 1024;
+
+    /** Starts the stream so its next frame returned plays `target` (a fractional position in source samples).
+        libsamplerate can only start on a whole source sample, so the stream starts k frames earlier, at the frame of the
+        same grid (target - k * ratio, 0 <= k < maxPreRollFrames) nearest a whole sample, and the k frames are dropped on
+        the next read. That frame depends on the grid (the clip's start, offset and rates), not on which of its frames
+        was asked for, so a clip's samples land at the same times whichever block first reads it. (Before, the stream
+        started at the asked-for frame's nearest whole sample: up to half a source sample out, by where the block fell.)
+        For a ratio whose grid repeats within maxPreRollFrames (every pair of standard rates at speed 1) the start is
+        exact, or as near as the grid allows, for every frame; for others it is within about 1 / maxPreRollFrames. */
+    void startStreamAt (double target)
     {
-        return static_cast<SampleCount> (readPosition + 0.5);
+        const auto ratio = sampleRatio * speedRatio;
+        int bestK = 0;
+        double bestDistance = 1.0;
+
+        for (int k = 0; k < maxPreRollFrames; ++k)
+        {
+            const auto p = target - k * ratio;
+            const auto distance = std::abs (p - std::round (p));
+
+            if (distance < bestDistance - 1.0e-9)
+            {
+                bestDistance = distance;
+                bestK = k;
+            }
+        }
+
+        source->setPosition ((SampleCount) std::round (target - bestK * ratio));
+        src_reset (src_state);
+        framesToDrop = bestK;
+        sourcePosition = target;
+        streaming = true;
     }
 
     static long srcReadCallback (void* data, float** destInterleavedSampleData)
@@ -602,7 +660,6 @@ public:
         }
 
         choc::buffer::copy (destBuffer, interleavedOutputScratchBuffer.getStart (numFramesToDo));
-        readPosition += numFramesToDo;
 
         return true;
     }
