@@ -158,6 +158,16 @@ public:
     ExternalPlugin::Ptr createPlugin (Edit& ed, const juce::PluginDescription& desc)
     {
         auto newState = ExternalPlugin::create (ed.engine, desc);
+
+        // This state is the ARA player's own and never joins the Edit's tree, so nothing written into it belongs in
+        // the Edit's undo history. Two constructors write into a fresh state through the Edit's UndoManager:
+        // Plugin's sets `enabled` when the state lacks it, and the first AutomatableParameter's (the dry level, made
+        // in ExternalPlugin's) adds a MODIFIERASSIGNMENTS child. When the playback graph sets an ARA clip up outside
+        // any undo step, or an ARA document is first made, each made an unnamed step and threw away the redo
+        // history. Give the state both here first, without undo, and they find them and write nothing
+        newState.setProperty (IDs::enabled, true, nullptr);
+        newState.getOrCreateChildWithName (IDs::MODIFIERASSIGNMENTS, nullptr);
+
         ExternalPlugin::Ptr p = new ExternalPlugin (PluginCreationInfo (ed, newState, true));
 
         if (p->getAudioPluginInstance() != nullptr)
@@ -281,7 +291,7 @@ private:
                         nullptr;
                        #endif
 
-                    const SizedStruct<ARA_STRUCT_MEMBER (ARAInterfaceConfiguration, assertFunctionAddress)> interfaceConfig =
+                    const SizedStruct<&ARA::ARAInterfaceConfiguration::assertFunctionAddress> interfaceConfig =
                     {
                         std::min<ARAAPIGeneration> (factory->highestSupportedApiGeneration, kARAAPIGeneration_2_0_Final),
                         &assertFunction

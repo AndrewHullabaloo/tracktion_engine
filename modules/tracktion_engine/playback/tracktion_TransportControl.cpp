@@ -846,6 +846,12 @@ void TransportControl::ensureContextAllocated (bool alwaysReallocate)
 
     if (playbackContext == nullptr)
     {
+       #if TRACKTION_ENABLE_ABLETON_LINK
+        // The context's audio thread calls Edit::getAbletonLink every block (AbletonLink::syncronise), which makes the
+        // AbletonLink on first use: make it here, on the message thread, before that thread can
+        edit.getAbletonLink();
+       #endif
+
         playbackContext = std::make_unique<EditPlaybackContext> (*this);
         playbackContext->createPlayAudioNodes (start);
         transportState->playbackContextAllocation = transportState->playbackContextAllocation + 1;

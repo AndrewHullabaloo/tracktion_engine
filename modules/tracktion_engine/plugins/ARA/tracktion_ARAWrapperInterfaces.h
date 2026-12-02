@@ -311,7 +311,7 @@ private:
             modCurrentIDs.add (m.currentID.toRawUTF8());
         }
 
-        SizedStruct<ARA_STRUCT_MEMBER (ARARestoreObjectsFilter, audioModificationCurrentIDs)> filter {};
+        SizedStruct<&ARA::ARARestoreObjectsFilter::audioModificationCurrentIDs> filter {};
         filter.documentData = documentData;
 
         if (! sourceMappings.isEmpty())
@@ -346,7 +346,7 @@ public:
         // Flush pending plugin state changes before archiving
         dci->notifyModelUpdates (dcRef);
 
-        SizedStruct<ARA_STRUCT_MEMBER (ARAStoreObjectsFilter, audioModificationRefs)> filter {};
+        SizedStruct<&ARA::ARAStoreObjectsFilter::audioModificationRefs> filter {};
         filter.documentData = kARAFalse;
         filter.audioSourceRefsCount = 1;
         filter.audioSourceRefs = &source;
@@ -413,7 +413,7 @@ public:
         // Flush so the plugin acknowledges the newly created modification before restoring into it
         dci->notifyModelUpdates (dcRef);
 
-        SizedStruct<ARA_STRUCT_MEMBER (ARARestoreObjectsFilter, audioModificationCurrentIDs)> filter {};
+        SizedStruct<&ARA::ARARestoreObjectsFilter::audioModificationCurrentIDs> filter {};
         filter.documentData = kARAFalse;
 
         ARAPersistentID srcArchiveID = archivedSourceID.toRawUTF8();
@@ -623,14 +623,14 @@ static ARADocument* createDocumentInternal (Edit& edit, const juce::PluginDescri
 
     if (auto factory = pluginFactory.factory)
     {
-        static const SizedStruct<ARA_STRUCT_MEMBER (ARAAudioAccessControllerInterface, destroyAudioReader)> audioAccess =
+        static const SizedStruct<&ARA::ARAAudioAccessControllerInterface::destroyAudioReader> audioAccess =
         {
             &AudioSourceWrapper::createAudioReaderForSource,
             &AudioSourceWrapper::readAudioSamples,
             &AudioSourceWrapper::destroyAudioReader
         };
 
-        static const SizedStruct<ARA_STRUCT_MEMBER (ARAArchivingControllerInterface, getDocumentArchiveID)> hostArchiving =
+        static const SizedStruct<&ARA::ARAArchivingControllerInterface::getDocumentArchiveID> hostArchiving =
         {
             &ArchivingFunctions::getArchiveSize,
             &ArchivingFunctions::readBytesFromArchive,
@@ -640,7 +640,7 @@ static ARADocument* createDocumentInternal (Edit& edit, const juce::PluginDescri
             &ArchivingFunctions::getDocumentArchiveID
         };
 
-        static const SizedStruct<ARA_STRUCT_MEMBER (ARAContentAccessControllerInterface, destroyContentReader)>  content =
+        static const SizedStruct<&ARA::ARAContentAccessControllerInterface::destroyContentReader>  content =
         {
             &MusicalContextWrapper::isMusicalContextContentAvailable,
             &MusicalContextWrapper::getMusicalContextContentGrade,
@@ -653,7 +653,7 @@ static ARADocument* createDocumentInternal (Edit& edit, const juce::PluginDescri
             &MusicalContextWrapper::destroyContentReader
         };
 
-        static const SizedStruct<ARA_STRUCT_MEMBER (ARAModelUpdateControllerInterface, notifyPlaybackRegionContentChanged)>  modelUpdating =
+        static const SizedStruct<&ARA::ARAModelUpdateControllerInterface::notifyPlaybackRegionContentChanged>  modelUpdating =
         {
             &ModelUpdateFunctions::notifyAudioSourceAnalysisProgress,
             &ModelUpdateFunctions::notifyAudioSourceContentChanged,
@@ -661,7 +661,7 @@ static ARADocument* createDocumentInternal (Edit& edit, const juce::PluginDescri
             &ModelUpdateFunctions::notifyPlaybackRegionContentChanged
         };
 
-        static const SizedStruct<ARA_STRUCT_MEMBER (ARAPlaybackControllerInterface, requestEnableCycle)>  playback =
+        static const SizedStruct<&ARA::ARAPlaybackControllerInterface::requestEnableCycle>  playback =
         {
             &EditProxyFunctions::requestStartPlayback,
             &EditProxyFunctions::requestStopPlayback,
@@ -671,7 +671,7 @@ static ARADocument* createDocumentInternal (Edit& edit, const juce::PluginDescri
         };
 
         //NB: Can't be a stack object since it doesn't get copied when passed into the document instance!
-        std::unique_ptr<ARADocumentControllerHostInstance> hostInstance (new SizedStruct<ARA_STRUCT_MEMBER (ARADocumentControllerHostInstance, playbackControllerInterface)>());
+        std::unique_ptr<ARADocumentControllerHostInstance> hostInstance (new SizedStruct<&ARA::ARADocumentControllerHostInstance::playbackControllerInterface>());
 
         auto archivingState = std::make_unique<ArchivingState>();
         archivingState->factory = factory;
@@ -692,7 +692,7 @@ static ARADocument* createDocumentInternal (Edit& edit, const juce::PluginDescri
         if (name.isEmpty()) name = edit.getName().trim();
         if (name.isEmpty()) name = getEditFileFromProjectManager (edit).getFullPathName().trim();
 
-        const SizedStruct<ARA_STRUCT_MEMBER (ARADocumentProperties, name)> documentProperties =
+        const SizedStruct<&ARA::ARADocumentProperties::name> documentProperties =
         {
             name.toRawUTF8()
         };
@@ -774,7 +774,7 @@ public:
         return pos.getPPQTime();
     }
 
-    SizedStruct<ARA_STRUCT_MEMBER (ARAMusicalContextProperties, color)> getMusicalContextProperties()
+    SizedStruct<&ARA::ARAMusicalContextProperties::color> getMusicalContextProperties()
     {
         return
         {
@@ -1343,7 +1343,7 @@ public:
         delete (NodeReader*) hostReaderRef;
     }
 
-    SizedStruct<ARA_STRUCT_MEMBER (ARAAudioSourceProperties, merits64BitSamples)> getAudioSourceProperties()
+    SizedStruct<&ARA::ARAAudioSourceProperties::merits64BitSamples> getAudioSourceProperties()
     {
         std::unique_ptr<NodeReader> reader (createReader());
         return
@@ -1410,7 +1410,7 @@ public:
             doc.dci->destroyAudioModification (doc.dcRef, audioModificationRef);
     }
 
-    SizedStruct<ARA_STRUCT_MEMBER (ARAAudioModificationProperties, persistentID)> getAudioModificationProperties()
+    SizedStruct<&ARA::ARAAudioModificationProperties::persistentID> getAudioModificationProperties()
     {
         return
         {
@@ -1458,7 +1458,7 @@ public:
             doc.dci->destroyRegionSequence (doc.dcRef, regionSequenceRef);
     }
 
-    SizedStruct<ARA_STRUCT_MEMBER (ARARegionSequenceProperties, color)> getRegionSequenceProperties()
+    SizedStruct<&ARA::ARARegionSequenceProperties::color> getRegionSequenceProperties()
     {
         return
         {
@@ -1625,7 +1625,7 @@ public:
     ARAPlaybackRegionRef playbackRegionRef = nullptr;
 
     /** NB: This is where time-stretching is setup */
-    SizedStruct<ARA_STRUCT_MEMBER (ARAPlaybackRegionProperties, color)> getPlaybackRegionProperties()
+    SizedStruct<&ARA::ARAPlaybackRegionProperties::color> getPlaybackRegionProperties()
     {
         auto regionSequenceRef = doc.regionSequences[trackID]->regionSequenceRef;
 
