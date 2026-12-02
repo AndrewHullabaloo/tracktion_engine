@@ -66,6 +66,30 @@ namespace utils
     {
         return isRendering ? m: replaceElastiqueWithDirectMode (m);
     }
+
+    /** The 5-point Lagrange polynomial through s[-2] .. s[2] at f (0 <= f < 1) past s[0]: juce::LagrangeInterpolator's
+        kernel (Interpolators::LagrangeTraits, nodes -2 to 2) at a position the caller gives, rather than one the
+        interpolator carries from call to call. At f = 0 it returns s[0] exactly. */
+    struct FivePointLagrange
+    {
+        explicit FivePointLagrange (float f) noexcept
+        {
+            const float a0 = f + 2.0f, a1 = f + 1.0f, a2 = f, a3 = f - 1.0f, a4 = f - 2.0f;
+            w[0] = a1 * a2 * a3 * a4 * (1.0f / 24.0f);
+            w[1] = a0 * a2 * a3 * a4 * (-1.0f / 6.0f);
+            w[2] = a0 * a1 * a3 * a4 * (1.0f / 4.0f);
+            w[3] = a0 * a1 * a2 * a4 * (-1.0f / 6.0f);
+            w[4] = a0 * a1 * a2 * a3 * (1.0f / 24.0f);
+        }
+
+        /** The value at the position, `s` pointing at its whole sample: reads s[-2] to s[2]. */
+        float operator() (const float* s) const noexcept
+        {
+            return w[0] * s[-2] + w[1] * s[-1] + w[2] * s[0] + w[3] * s[1] + w[4] * s[2];
+        }
+
+        float w[5];
+    };
 }
 
 //==============================================================================
@@ -261,26 +285,17 @@ public:
     LagrangeResamplerReader (std::unique_ptr<AudioReader> input, double sampleRateToConvertTo)
         : ResamplerReader (std::move (input)), destSampleRate (sampleRateToConvertTo)
     {
-        for (int i = (int) source->getNumChannels(); --i >= 0;)
-        {
-            resamplers.emplace_back();
-            resamplers.back().reset();
-        }
     }
 
+    /** Forgets the source samples kept from the last read, so the next read seeks its source. */
     void reset() override
     {
-        for (auto& r : resamplers)
-            r.reset();
-
-        hasBeenReset = true;
-        timeSourceIsAheadDueToLatency = {};
+        numCarried = 0;
     }
 
     SampleCount getPosition() override
     {
-        const auto sourcePosition = TimePosition::fromSamples (source->getPosition(), source->getSampleRate());
-        return toSamples (sourcePosition - timeSourceIsAheadDueToLatency, destSampleRate);
+        return toSamples (TimePosition::fromSeconds (sourcePosition / sourceSampleRate), destSampleRate);
     }
 
     void setPosition (SampleCount t) override
@@ -290,12 +305,7 @@ public:
 
     void setPosition (TimePosition t) override
     {
-        // If the position has jumped, reset so the interpolator doesn't blend in samples from the
-        // old position. This also clears the latency offset so it's re-compensated on the next read
-        if (std::abs (toSamples (t, destSampleRate) - getPosition()) > 1)
-            reset();
-
-        source->setPosition (t + timeSourceIsAheadDueToLatency);
+        sourcePosition = t.inSeconds() * sourceSampleRate;
     }
 
     /** Sets a ratio to increase or decrease playback speed. */
@@ -317,82 +327,103 @@ public:
         return destSampleRate;
     }
 
+    /** Fills destBuffer with the source from sourcePosition on, at sampleRatio * speedRatio source samples a frame,
+        then moves sourcePosition on by the frames read. Each frame is the source interpolated (5-point Lagrange, the
+        kernel juce::LagrangeInterpolator uses) at its own exact position from the samples around it, so where reads
+        split the stream doesn't move a sample. (Before, each read was a whole number of source samples from a rounded
+        position, stretched over the read by an interpolator that kept its own fractional position across reads.)
+
+        The source is sought only on a jump. It may be a stream: a WarpReader's time-stretcher ignores seeks of 10
+        samples or fewer. So a read that follows on from the last takes the samples it shares with it from the few the
+        last read kept, and reads on from where the source is, through any small gap. */
     bool readSamples (choc::buffer::ChannelArrayView<float>& destBuffer) override
     {
         using namespace choc::buffer;
         const auto numChannels = destBuffer.getNumChannels();
-        assert (numChannels <= (ChannelCount) resamplers.size());
-        assert (destBuffer.getNumChannels() == numChannels);
+        const auto numDestFrames = destBuffer.getNumFrames();
+
+        if (numDestFrames == 0)
+            return true;
 
         const auto ratio = sampleRatio * speedRatio;
-        const auto numDestFrames = destBuffer.getNumFrames();
-        const int numSourceFramesToRead = static_cast<int> ((numDestFrames * ratio) + 0.5);
+        const auto start = sourcePosition;
+        const auto positionOf = [start, ratio] (FrameCount frame) { return start + (double) frame * ratio; };
 
-        if (std::exchange (hasBeenReset, false))
+        // The source samples the frames need: two before the first frame's position, two after the last's
+        const auto needStart = (SampleCount) std::floor (positionOf (0)) - 2;
+        const auto needEnd = (SampleCount) std::floor (positionOf (numDestFrames - 1)) + 3;
+
+        const bool followsOn = numCarried > 0
+                                && needStart >= nextSourceSample - numCarried
+                                && needStart <= nextSourceSample + maxGapToReadThrough;
+        const auto bufferStart = followsOn ? std::min (needStart, nextSourceSample) : needStart;
+        const auto readFrom = followsOn ? nextSourceSample : needStart;
+        const auto numFromCarry = (int) (readFrom - bufferStart);
+        const auto numToRead = (int) std::max ((SampleCount) 0, needEnd - readFrom);
+        const auto numBuffered = numFromCarry + numToRead;
+
+        AudioScratchBuffer fileData ((int) numChannels, numBuffered);
+        bool ok = true;
+
+        for (ChannelCount channel = 0; channel < numChannels; ++channel)
         {
-            constexpr auto baseLatencyNumSamples = static_cast<FrameCount> (juce::LagrangeInterpolator::getBaseLatency());
-            timeSourceIsAheadDueToLatency = TimeDuration::fromSamples (baseLatencyNumSamples, destSampleRate);
-            const auto modifiedNumSourceFramesToRead = numSourceFramesToRead + static_cast<int> (baseLatencyNumSamples);
-            const auto numFramesToDrop = static_cast<FrameCount> (std::lround (baseLatencyNumSamples / ratio));
-            const auto modifiedNumDestFrames = numDestFrames + numFramesToDrop;
+            const auto carriedStart = nextSourceSample - numCarried;
+            const auto dest = fileData.buffer.getWritePointer ((int) channel);
 
-            AudioScratchBuffer destDataScratch ((int) numChannels, static_cast<int> (modifiedNumDestFrames));
-            auto destScratchView = toBufferView (destDataScratch.buffer);
-            destScratchView.clear();
-
-            if (! readResampling (destScratchView, *source, modifiedNumSourceFramesToRead,
-                                  resamplers, std::to_array (gains)))
-                return false;
-
-            copy (destBuffer, destScratchView.fromFrame (numFramesToDrop));
-            return true;
+            for (int i = 0; i < numFromCarry; ++i)
+                dest[i] = channel < (ChannelCount) carried.size()
+                            ? carried[(size_t) channel][(size_t) (bufferStart + i - carriedStart)] : 0.0f;
         }
 
-        return readResampling (destBuffer, *source, numSourceFramesToRead,
-                               resamplers, std::to_array (gains));
+        if (numToRead > 0)
+        {
+            if (! followsOn)
+                source->setPosition (readFrom);
+
+            auto newFrames = toBufferView (fileData.buffer).getFrameRange ({ (FrameCount) numFromCarry, (FrameCount) numBuffered });
+            ok = source->readSamples (newFrames);
+        }
+
+        for (ChannelCount channel = 0; channel < numChannels; ++channel)
+        {
+            const auto src = fileData.buffer.getReadPointer ((int) channel);
+            const auto dest = destBuffer.getChannel (channel).data.data;
+            const auto gain = gains[channel & 1];
+
+            for (FrameCount i = 0; i < numDestFrames; ++i)
+            {
+                const auto position = positionOf (i);
+                const auto whole = std::floor (position);
+                const utils::FivePointLagrange at ((float) (position - whole));
+                dest[i] = gain * at (src + ((SampleCount) whole - bufferStart));
+            }
+        }
+
+        // Keep the last few samples for a read that follows on
+        nextSourceSample = bufferStart + numBuffered;
+        numCarried = std::min (numBuffered, carryLength);
+
+        for (ChannelCount channel = 0; channel < numChannels && channel < (ChannelCount) carried.size(); ++channel)
+            for (int i = 0; i < numCarried; ++i)
+                carried[(size_t) channel][(size_t) i] = fileData.buffer.getSample ((int) channel, numBuffered - numCarried + i);
+
+        sourcePosition = positionOf (numDestFrames);
+        return ok;
     }
 
     const double destSampleRate;
     const double sourceSampleRate { source->getSampleRate() };
     const double sampleRatio { sourceSampleRate / destSampleRate  };
     double speedRatio = 1.0;
-    std::vector<juce::LagrangeInterpolator> resamplers;
+    double sourcePosition = 0.0; // the source position of the next frame, in source samples (fractional)
     float gains[2] = { 1.0f, 1.0f };
-    TimeDuration timeSourceIsAheadDueToLatency;
-    bool hasBeenReset = true;
 
-    static bool readResampling (choc::buffer::ChannelArrayView<float> destBuffer,
-                                AudioReader& sourceReader, int numSourceFramesToRead,
-                                std::vector<juce::LagrangeInterpolator>& resamplers_,
-                                const std::array<float, 2> gains)
-    {
-        const auto numChannels = destBuffer.getNumChannels();
-        const auto numDestFrames = destBuffer.getNumFrames();
-
-        AudioScratchBuffer fileData ((int) numChannels, numSourceFramesToRead);
-        auto fileDataView = toBufferView (fileData.buffer);
-        const bool ok = sourceReader.readSamples (fileDataView);
-
-        const auto resamplerRatio = static_cast<double> (numSourceFramesToRead) / numDestFrames;
-
-        for (choc::buffer::ChannelCount channel = 0; channel < numChannels; ++channel)
-        {
-            if (channel < (choc::buffer::ChannelCount) resamplers_.size())
-            {
-                const auto src = fileData.buffer.getReadPointer ((int) channel);
-                const auto dest = destBuffer.getChannel (channel).data.data;
-
-                auto& resampler = resamplers_[(size_t) channel];
-                resampler.processAdding (resamplerRatio, src, dest, (int) numDestFrames, gains[channel & 1]);
-            }
-            else
-            {
-                destBuffer.getChannel (channel).clear();
-            }
-        }
-
-        return ok;
-    }
+    // The last samples read, kept for a read that follows on: they end at nextSourceSample, where the source is
+    static constexpr int carryLength = 8;              // a following read shares at most 5
+    static constexpr SampleCount maxGapToReadThrough = 1024;
+    std::vector<std::array<float, (size_t) carryLength>> carried = std::vector<std::array<float, (size_t) carryLength>> ((size_t) source->getNumChannels());
+    SampleCount nextSourceSample = 0;
+    int numCarried = 0;
 };
 
 
@@ -1598,11 +1629,7 @@ private:
 //==============================================================================
 struct WaveNode::PerChannelState
 {
-    PerChannelState()    { resampler.reset(); }
-
-    juce::LagrangeInterpolator resampler;
     float lastSample = 0;
-    bool resamplerNeedsPriming = true;
 };
 
 
@@ -1715,6 +1742,13 @@ int64_t WaveNode::editTimeToFileSample (TimePosition editTime) const noexcept
                                   * originalSpeedRatio * audioFileSampleRate + 0.5);
 }
 
+double WaveNode::filePositionAt (double timelineSample) const noexcept
+{
+    // As editTimeToFileSample, unrounded: a function of the timeline position alone, whichever block asks
+    return (timelineSample / outputSampleRate - (editPosition.getStart() - offset).inSeconds())
+             * originalSpeedRatio * audioFileSampleRate;
+}
+
 bool WaveNode::updateFileSampleRate()
 {
     using namespace tracktion::graph;
@@ -1769,61 +1803,15 @@ void WaveNode::processSection (ProcessContext& pc, juce::Range<int64_t> timeline
     if (audioFileSampleRate == 0.0 && ! updateFileSampleRate())
         return;
 
-    const auto fileStart       = editTimeToFileSample (sectionEditTime.getStart());
-    const auto fileEnd         = editTimeToFileSample (sectionEditTime.getEnd());
-    const auto numFileSamples  = (int) (fileEnd - fileStart);
-
-    if (playhead != nullptr)
-    {
-        auto fileTime = TimePosition::fromSamples (fileStart, audioFileSampleRate);
-
-        if (! loopSection.isEmpty() && fileTime >= loopSection.getStart())
-        {
-            const auto loopLen = loopSection.getLength().inSeconds();
-            const auto pastStart = (fileTime - loopSection.getStart()).inSeconds();
-            fileTime = loopSection.getStart() + TimeDuration::fromSeconds (std::fmod (pastStart, loopLen));
-        }
-
-        playhead->setPosition (fileTime);
-    }
-
-    reader->setReadPosition (fileStart);
-
     auto destBuffer = pc.buffers.audio;
     auto numFrames = destBuffer.getNumFrames();
     auto numChannels = (choc::buffer::ChannelCount) destChannels.size();
     assert (pc.buffers.audio.getNumChannels() == numChannels);
 
-    // The resampler's output lags its input by its base latency, so read that many extra
-    // frames and feed the resampler from that far in. After a reset, the skipped frames
-    // prime its history so the first output frame lines up with fileStart
-    constexpr int resamplerLatency = static_cast<int> (juce::LagrangeInterpolator::getBaseLatency());
-    const auto numFileSamplesToRead = numFileSamples + resamplerLatency + 2;
-
-    AudioScratchBuffer fileData ((int) numChannels, numFileSamplesToRead);
-
-    uint32_t lastSampleFadeLength = 0;
-
-    if (numFileSamples > 0)
+    if (timelineRange.getLength() <= 0 || numFrames == 0)
     {
-        SCOPED_REALTIME_CHECK
-
-        if (reader->readSamples (numFileSamplesToRead, fileData.buffer, destChannels, 0,
-                                 sourceChannels,
-                                 isOfflineRender ? 5000 : 3))
-        {
-            if (! getPlayHeadState().isContiguousWithPreviousBlock() && ! getPlayHeadState().isFirstBlockOfLoop())
-                lastSampleFadeLength = std::min (numFrames, 40u);
-        }
-        else
-        {
-            lastSampleFadeLength = std::min (numFrames, 40u);
-            fileData.buffer.clear();
-        }
-    }
-    else
-    {
-        lastSampleFadeLength = std::min (numFrames, 40u);
+        // The playhead isn't moving: fade out from the last sample played
+        const auto lastSampleFadeLength = std::min (numFrames, 40u);
 
         for (choc::buffer::ChannelCount channel = 0; channel < numChannels; ++channel)
         {
@@ -1845,19 +1833,71 @@ void WaveNode::processSection (ProcessContext& pc, juce::Range<int64_t> timeline
         }
 
         for (auto state : *channelState)
-        {
-            state->resampler.reset();
-            state->resamplerNeedsPriming = true;
             state->lastSample = 0.0;
-        }
 
         return;
     }
 
-    auto ratio = numFileSamples / (double) numFrames;
+    // Where each frame plays the file. Frame i is timeline sample start + i * step (step is 1 at normal speed), and
+    // plays the file at filePositionAt that sample: a fractional position, interpolated from the five file samples
+    // around it. Nothing is carried from one block to the next, so a frame plays the same audio whichever block it
+    // falls in, and a clip sounds the same wherever the block boundaries fall. (Before, each block's ends were rounded
+    // to whole file samples and the resampler stretched the samples between them over the block, carrying its own
+    // fractional position across blocks: a sample's timing moved by up to about a sample with the block phase.)
+    // A file at the output rate, at normal speed, plays whole file samples from the nearest to the first frame's
+    // position, as it always has.
+    const auto timelineStart = (double) timelineRange.getStart();
+    const auto timelineStep = (double) timelineRange.getLength() / (double) numFrames;
+    const bool wholeSamples = juce::exactlyEqual (timelineStep, 1.0)
+                               && juce::exactlyEqual (originalSpeedRatio * audioFileSampleRate, outputSampleRate);
+    const auto firstWholeSample = std::floor (filePositionAt (timelineStart) + 0.5);
 
-    if (ratio <= 0.0)
-        return;
+    const auto positionOf = [&] (choc::buffer::FrameCount frame)
+    {
+        return wholeSamples ? firstWholeSample + (double) frame
+                            : filePositionAt (timelineStart + (double) frame * timelineStep);
+    };
+
+    // Two file samples before the first frame's position and two after the last's
+    const auto readStart = (int64_t) std::floor (positionOf (0)) - 2;
+    const auto numFileSamplesToRead = (int) ((int64_t) std::floor (positionOf (numFrames - 1)) + 3 - readStart);
+
+    if (playhead != nullptr)
+    {
+        auto fileTime = TimePosition::fromSamples (editTimeToFileSample (sectionEditTime.getStart()), audioFileSampleRate);
+
+        if (! loopSection.isEmpty() && fileTime >= loopSection.getStart())
+        {
+            const auto loopLen = loopSection.getLength().inSeconds();
+            const auto pastStart = (fileTime - loopSection.getStart()).inSeconds();
+            fileTime = loopSection.getStart() + TimeDuration::fromSeconds (std::fmod (pastStart, loopLen));
+        }
+
+        playhead->setPosition (fileTime);
+    }
+
+    reader->setReadPosition (readStart);
+
+    AudioScratchBuffer fileData ((int) numChannels, numFileSamplesToRead);
+
+    uint32_t lastSampleFadeLength = 0;
+
+    {
+        SCOPED_REALTIME_CHECK
+
+        if (reader->readSamples (numFileSamplesToRead, fileData.buffer, destChannels, 0,
+                                 sourceChannels,
+                                 isOfflineRender ? 5000 : 3))
+        {
+            if (! getPlayHeadState().isContiguousWithPreviousBlock() && ! getPlayHeadState().isFirstBlockOfLoop())
+                lastSampleFadeLength = std::min (numFrames, 40u);
+        }
+        else
+        {
+            lastSampleFadeLength = std::min (numFrames, 40u);
+            fileData.buffer.clear();
+        }
+    }
 
     float gains[2];
 
@@ -1879,16 +1919,17 @@ void WaveNode::processSection (ProcessContext& pc, juce::Range<int64_t> timeline
         {
             const auto src = fileData.buffer.getReadPointer ((int) channel);
             const auto dest = destBuffer.getIterator (channel).sample;
+            const auto gain = gains[channel & 1];
 
             auto& state = *channelState->getUnchecked ((int) channel);
 
-            if (std::exchange (state.resamplerNeedsPriming, false))
+            for (choc::buffer::FrameCount i = 0; i < numFrames; ++i)
             {
-                float discarded[resamplerLatency];
-                state.resampler.process (1.0, src, discarded, resamplerLatency);
+                const auto position = positionOf (i);
+                const auto whole = std::floor (position);
+                const utils::FivePointLagrange at ((float) (position - whole));
+                dest[i] += gain * at (src + ((int64_t) whole - readStart));
             }
-
-            state.resampler.processAdding (ratio, src + resamplerLatency, dest, (int) numFrames, gains[channel & 1]);
 
             if (lastSampleFadeLength > 0)
             {

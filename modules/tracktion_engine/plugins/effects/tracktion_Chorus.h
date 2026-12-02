@@ -33,6 +33,9 @@ public:
 
     void restorePluginStateFromValueTree (const juce::ValueTree&) override;
 
+    /** The delay line's length, 20 ms + depthMs and a millisecond: with no feedback, nothing outlives it. */
+    double getTailLength() const override;
+
     juce::CachedValue<float> depthMs, width, mixProportion, speedHz;
 
 private:

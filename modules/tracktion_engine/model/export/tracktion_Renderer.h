@@ -96,6 +96,9 @@ public:
 
         bool usePlugins = true;                                 ///< If false, clip/tracks plugins will be ommited from the render
         bool useMasterPlugins = false;                          ///< If true, master plugins will be included
+        bool useMasterFader = false;                            /**< With useMasterPlugins false: if true, the master's volume and pan, its
+                                                                     fades and the master and tempo modifiers are still included, so only the
+                                                                     master plugin list is left out. @see CreateNodeParams::includeMasterFader */
         bool realTimeRender = false;                            ///< If true, there will be a pause between each rendered block to simulate real-time
         bool ditheringEnabled = false;                          ///< If true, low-level noise will be added to the output for non-float formats
         bool checkNodesForAudio = true;                         ///< If true, attempting to render an Edit that doesn't produce audio will fail

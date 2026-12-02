@@ -1937,7 +1937,7 @@ std::unique_ptr<tracktion::graph::Node> createMasterPluginsNode (Edit& edit,
                                                                  std::unique_ptr<Node> node,
                                                                  const CreateNodeParams& params)
 {
-    if (! params.includeMasterPlugins)
+    if (! params.includeMasterPlugins && ! params.includeMasterFader)
         return node;
 
     auto tempoTrack = edit.getTempoTrack();
@@ -1952,7 +1952,8 @@ std::unique_ptr<tracktion::graph::Node> createMasterPluginsNode (Edit& edit,
     node = createModifierNodeForList (masterModList, Modifier::ProcessingPosition::preFX,
                                       nullptr, std::move (node), playHeadState, params);
 
-    node = createPluginNodeForList (edit.getMasterPluginList(), nullptr, std::move (node), playHeadState, params);
+    if (params.includeMasterPlugins)
+        node = createPluginNodeForList (edit.getMasterPluginList(), nullptr, std::move (node), playHeadState, params);
 
     node = createModifierNodeForList (tempoModList, Modifier::ProcessingPosition::postFX,
                                       nullptr, std::move (node), playHeadState, params);
@@ -1969,7 +1970,7 @@ std::unique_ptr<tracktion::graph::Node> createMasterFadeInOutNode (Edit& edit,
                                                                    std::unique_ptr<Node> node,
                                                                    const CreateNodeParams& params)
 {
-    if (! params.includeMasterPlugins)
+    if (! params.includeMasterPlugins && ! params.includeMasterFader)
         return node;
 
     if (edit.masterFadeIn > 0_td || edit.masterFadeOut > 0_td)

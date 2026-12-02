@@ -32,6 +32,9 @@ public:
     juce::String getSelectableDescription() override    { return TRANS("Reverb Plugin"); }
     void restorePluginStateFromValueTree (const juce::ValueTree&) override;
 
+    /** Until the reverb has fallen 96 dB: from the room size alone (damping only shortens it), infinite in freeze mode. */
+    double getTailLength() const override;
+
     //==============================================================================
     void setRoomSize (float value);
     float getRoomSize();

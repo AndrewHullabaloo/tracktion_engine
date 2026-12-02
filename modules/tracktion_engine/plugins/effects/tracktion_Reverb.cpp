@@ -151,6 +151,19 @@ void ReverbPlugin::applyToBuffer (const PluginRenderContext& fc)
     }
 }
 
+double ReverbPlugin::getTailLength() const
+{
+    if (modeParam->getCurrentValue() >= freezemode)
+        return std::numeric_limits<double>::infinity(); // juce::Reverb's freeze: feedback 1, no damping
+
+    // juce::Reverb's combs recirculate at roomSize * 0.28 + 0.7. Their damping filter passes DC at unity, so the
+    // lowest frequencies fall slowest: by that feedback per pass of the longest comb, 1617 + 23 samples at 44.1 kHz
+    // (the sizes scale with the rate). Then the longest all-pass, 556 + 23 samples at gain 0.5, rings 16 passes more.
+    const double feedback = roomSizeParam->getCurrentValue() * 0.28 + 0.7;
+    const double combPasses = std::ceil (96.0 / (-20.0 * std::log10 (feedback)));
+    return (combPasses * (1617 + 23) + 16 * (556 + 23)) / 44100.0;
+}
+
 void ReverbPlugin::restorePluginStateFromValueTree (const juce::ValueTree& v)
 {
     copyPropertiesToCachedValues (v, roomSizeValue, dampValue, wetValue, dryValue, widthValue, modeValue);

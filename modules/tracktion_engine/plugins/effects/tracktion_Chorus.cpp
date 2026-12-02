@@ -116,6 +116,14 @@ void ChorusPlugin::applyToBuffer (const PluginRenderContext& fc)
     delayBuffer.bufferPos = bufPos;
 }
 
+double ChorusPlugin::getTailLength() const
+{
+    // applyToBuffer's feedbackGain is 0: the input comes out once, at most 20 ms + depthMs later, from a delay line
+    // of 1 + roundToInt (20 + depthMs) ms
+    const float delayMs = 20.0f;
+    return (1 + juce::roundToInt (delayMs + depthMs.get())) / 1000.0;
+}
+
 void ChorusPlugin::restorePluginStateFromValueTree (const juce::ValueTree& v)
 {
     copyPropertiesToCachedValues (v, depthMs, width, mixProportion, speedHz);

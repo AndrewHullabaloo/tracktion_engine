@@ -83,6 +83,7 @@ private:
 
     int64_t editPositionToFileSample (int64_t) const noexcept;
     int64_t editTimeToFileSample (TimePosition) const noexcept;
+    double filePositionAt (double timelineSample) const noexcept;
     bool updateFileSampleRate();
     void replaceChannelStateIfPossible (NodeGraph*, int numChannelsToUse);
     void replaceChannelStateIfPossible (WaveNode&, int numChannelsToUse);

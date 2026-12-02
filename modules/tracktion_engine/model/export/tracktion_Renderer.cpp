@@ -32,6 +32,7 @@ namespace render_utils
         cnp.forRendering = true;
         cnp.includePlugins = r.usePlugins;
         cnp.includeMasterPlugins = r.useMasterPlugins;
+        cnp.includeMasterFader = r.useMasterFader;
         cnp.includeBypassedPlugins = false;
         cnp.allowClipSlots = r.edit->engine.getEngineBehaviour().areClipSlotsEnabled();
         cnp.tracksToProcessWhileMuted = r.tracksToProcessWhileMuted;
@@ -141,6 +142,7 @@ Renderer::RenderTask::RenderTask (const juce::String& taskDescription,
     cnp.forRendering = true;
     cnp.includePlugins = r.usePlugins;
     cnp.includeMasterPlugins = r.useMasterPlugins;
+    cnp.includeMasterFader = r.useMasterFader;
     cnp.includeBypassedPlugins = false;
     cnp.allowClipSlots = r.edit->engine.getEngineBehaviour().areClipSlotsEnabled();
     cnp.tracksToProcessWhileMuted = r.tracksToProcessWhileMuted;

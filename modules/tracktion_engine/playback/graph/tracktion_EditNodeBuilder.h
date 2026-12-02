@@ -29,6 +29,7 @@ struct CreateNodeParams
     bool forRendering = false;                          /**< If the node is for rendering or not. In renders, freeze files won't be used, launcher clips aren't played and a track playing its launcher is silent, unless allowedClips includes arranger clips on it. */
     bool includePlugins = true;                         /**< Whether to include track plugins. */
     bool includeMasterPlugins = true;                   /**< Whether to include master plugins, fades and volume. */
+    bool includeMasterFader = false;                    /**< With includeMasterPlugins false: if true, the master's volume and pan, the master fades and the master and tempo track modifiers are still included, so only the master plugin list is left out. Ignored when includeMasterPlugins is true. */
     bool includeBypassedPlugins = true;                 /**< If false, bypassed plugins will be completely ommited from the graph. */
     bool implicitlyIncludeSubmixChildTracks = true;     /**< If true, child track in submixes will be included regardless of the allowedTracks param. Only relevent when forRendering is also true. */
     juce::Array<EditItemID> tracksToProcessWhileMuted = {};  /**< Tracks whose contents keep processing while the track is muted, so they can feed sidechains, aux buses and racks without being heard. Used by stem renders. @see Renderer::Parameters::tracksToProcessWhileMuted */

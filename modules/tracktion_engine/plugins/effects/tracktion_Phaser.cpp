@@ -113,6 +113,25 @@ juce::String PhaserPlugin::getSelectableDescription()
     return TRANS("Phaser Plugin");
 }
 
+double PhaserPlugin::getTailLength() const
+{
+    // At the sweep's minimum, pi * 100 / sampleRate, each all-pass section delays low frequencies by 1 / (100 pi) s
+    // and four coincident poles ring for about 0.1 / pi s (n^3 a^n falling 96 dB); the feedback loop is the four
+    // sections and a sample, losing -20 log10 |feedback| dB a pass.
+    constexpr double sectionDelaySeconds = 1.0 / (100.0 * juce::MathConstants<double>::pi);
+    constexpr double ringSeconds = 10.0 * sectionDelaySeconds;
+    const double feedback = std::abs ((double) feedbackGain.get());
+
+    if (feedback >= 1.0)
+        return std::numeric_limits<double>::infinity();
+
+    if (feedback <= 0.0)
+        return ringSeconds;
+
+    const double passSeconds = 4.0 * sectionDelaySeconds + 1.0 / sampleRate;
+    return passSeconds * 96.0 / (-20.0 * std::log10 (feedback)) + ringSeconds;
+}
+
 void PhaserPlugin::restorePluginStateFromValueTree (const juce::ValueTree& v)
 {
     copyPropertiesToCachedValues (v, depth, rate, feedbackGain);

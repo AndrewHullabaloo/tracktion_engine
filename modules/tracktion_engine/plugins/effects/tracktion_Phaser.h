@@ -30,6 +30,9 @@ public:
     juce::String getSelectableDescription() override;
     void restorePluginStateFromValueTree (const juce::ValueTree&) override;
 
+    /** Until the feedback loop has fallen 96 dB, at the sweep where it rings longest; infinite at |feedback| >= 1. */
+    double getTailLength() const override;
+
     juce::CachedValue<float> depth, rate, feedbackGain;
 
 private:
