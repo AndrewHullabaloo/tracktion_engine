@@ -378,6 +378,8 @@ namespace IDs
     DECLARE_ID (araPluginID)
     DECLARE_ID (araPluginDescription)
     DECLARE_ID (araArchive)
+    DECLARE_ID (araPluginState)
+    DECLARE_ID (araPluginStateUID)
     DECLARE_ID (araArchiveSourceID)
     DECLARE_ID (araArchiveModID)
     DECLARE_ID (araDocumentArchiveID)

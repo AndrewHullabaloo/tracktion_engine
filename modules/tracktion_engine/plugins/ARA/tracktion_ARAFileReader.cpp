@@ -141,8 +141,14 @@ struct ARAClipPlayer
 
             if (desc.name.isNotEmpty())
             {
+                // The state an earlier instance of this plugin had for the clip, kept with it
+                // (AudioClipBase's araPluginState), and only that plugin's
+                const auto keptState = clip.state[IDs::araPluginStateUID].toString() == desc.createIdentifierString()
+                                         ? clip.state[IDs::araPluginState].toString()
+                                         : juce::String();
+
                 auto& pluginFactory = ARAPluginFactory::getInstance (edit.engine, desc);
-                p = pluginFactory.createPlugin (edit, desc);
+                p = pluginFactory.createPlugin (edit, desc, keptState);
 
                 if (p == nullptr || getDocument() == nullptr)
                     return false;

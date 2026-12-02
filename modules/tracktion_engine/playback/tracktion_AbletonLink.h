@@ -68,8 +68,9 @@ public:
     /** Use to offset the calculations by some amount (on top of device latency). */
     void setCustomOffset (int offsetMs);
 
-    /** Once set, tempos chnages from link are transparently divided or multiplied
-        by 2 to stay within this range (if possible). */
+    /** Once set, tempo changes from Link are transparently divided or multiplied
+        by 2 to stay within this range; when no octave of a tempo lies inside it
+        (a range narrower than an octave), the nearest octave is clamped to it. */
     void setTempoConstraint (juce::Range<double> minMaxTempo);
 
     /** Returns how far though the current bar the Link clock is. */

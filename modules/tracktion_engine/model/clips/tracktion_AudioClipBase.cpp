@@ -288,11 +288,36 @@ AudioClipBase::~AudioClipBase()
         renderJob->removeListener (this);
 }
 
+#if TRACKTION_ENABLE_ARA
+/** Keeps the clip's ARA plugin instance's own state (getStateInformation, base64) in the clip, with the identifier of
+    the plugin it belongs to, written without the undo manager like the clip's other ARA state. Tracktion makes a new
+    instance whenever it sets the clip up again, and ARAClipPlayer::initialise hands this to it. */
+static void captureARAPluginState (AudioClipBase& clip, ARAFileReader& proxy)
+{
+    if (auto p = proxy.getPlugin())
+    {
+        if (auto pi = p->getAudioPluginInstance())
+        {
+            juce::MemoryBlock chunk;
+            pi->getStateInformation (chunk);
+
+            if (chunk.getSize() > 0)
+            {
+                clip.state.setProperty (IDs::araPluginStateUID, clip.araPluginDescription.get().createIdentifierString(), nullptr);
+                clip.state.setProperty (IDs::araPluginState, chunk.toBase64Encoding(), nullptr);
+            }
+        }
+    }
+}
+#endif
+
 void AudioClipBase::captureARAStateToValueTree()
 {
    #if TRACKTION_ENABLE_ARA
     if (auto proxy = getARAProxy(); proxy != nullptr && proxy->isValid())
     {
+        captureARAPluginState (*this, *proxy);
+
         auto araData = proxy->storeARAArchiveForCopy();
 
         if (araData.getSize() > 0)
@@ -409,6 +434,9 @@ void AudioClipBase::flushStateToValueTree()
     {
         state.setProperty (IDs::araSourceID, proxy->getAudioSourcePersistentID(), nullptr);
         state.setProperty (IDs::araModID, proxy->getAudioModificationPersistentID(), nullptr);
+
+        // And the plugin instance's own state, so the instance made when the Edit is opened again gets it back
+        captureARAPluginState (*this, *proxy);
     }
    #endif
 }

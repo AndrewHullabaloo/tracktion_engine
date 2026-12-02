@@ -140,25 +140,35 @@ struct AbletonLink::ImplBase  : public juce::Timer
             setTempoFromLink (getTempoFromLink());
     }
 
+    /** Folds a Link tempo into the allowed range by octaves, which keeps Link's beat on one of ours: halved while it is
+        above the range and half of it isn't below, doubled while it is below and double isn't above. A range narrower
+        than an octave may have no octave of the tempo inside it: then whichever of the tempo and its next octave
+        towards the range is nearer to the range, by ratio, is clamped to the range. Any range works; nothing asserts. */
     double getTempoInRange (double bpm) const
     {
-        if (bpm == 0.0)
+        if (bpm <= 0.0)
             return 0;
 
-        const auto isTooQuick = [topBpm = allowedTempos.getEnd()] (double b) { return b >= topBpm; };
-        const bool wasTooQuick = isTooQuick (bpm); // Avoid infinite loops
+        const auto low = allowedTempos.getStart(), high = allowedTempos.getEnd();
 
-        while (isTempoOutOfRange (bpm) && (wasTooQuick == isTooQuick (bpm)))
-            bpm *= wasTooQuick ? 0.5 : 2.0;
+        if (bpm > high)
+        {
+            while (bpm > high && bpm * 0.5 >= low)
+                bpm *= 0.5;
 
-        jassert (! isTempoOutOfRange (bpm)); // Tempo can't be halved/doubled to fit in the range
+            if (bpm > high && low / (bpm * 0.5) < bpm / high)
+                bpm *= 0.5;
+        }
+        else if (bpm < low)
+        {
+            while (bpm < low && bpm * 2.0 <= high)
+                bpm *= 2.0;
+
+            if (bpm < low && (bpm * 2.0) / high < low / bpm)
+                bpm *= 2.0;
+        }
 
         return allowedTempos.clipValue (bpm);
-    }
-
-    bool isTempoOutOfRange (double bpm) const
-    {
-        return ! (allowedTempos.getStart() <= bpm && bpm <= allowedTempos.getEnd());
     }
 
     virtual bool isEnabled() const = 0;

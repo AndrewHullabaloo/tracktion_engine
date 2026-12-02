@@ -155,9 +155,15 @@ public:
         return {};
     }
 
-    ExternalPlugin::Ptr createPlugin (Edit& ed, const juce::PluginDescription& desc)
+    /** Makes the ARA plugin instance. `pluginState` is a state of the plugin's own, as an earlier instance gave it
+        (getStateInformation, base64: AudioClipBase's araPluginState): put where ExternalPlugin's load reads a
+        plugin's state from, so the instance gets it (setStateInformation) as it loads, before it is bound to ARA. */
+    ExternalPlugin::Ptr createPlugin (Edit& ed, const juce::PluginDescription& desc, const juce::String& pluginState = {})
     {
         auto newState = ExternalPlugin::create (ed.engine, desc);
+
+        if (pluginState.isNotEmpty())
+            newState.setProperty (IDs::state, pluginState, nullptr);
 
         // This state is the ARA player's own and never joins the Edit's tree, so nothing written into it belongs in
         // the Edit's undo history. Two constructors write into a fresh state through the Edit's UndoManager:
