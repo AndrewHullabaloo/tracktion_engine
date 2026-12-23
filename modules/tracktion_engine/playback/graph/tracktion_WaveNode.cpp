@@ -2438,7 +2438,10 @@ void WaveNodeRealTime::replaceStateIfPossible (WaveNodeRealTime& other)
     channelState = other.channelState;
 
     if (other.stateHash != stateHash)
-        return;
+        return keepOldFileIfReplaced (other);
+
+    if (other.oldFile != nullptr && other.oldFile->framesLeft > 0)
+        oldFile = other.oldFile;
 
     fileTempoSequence = other.fileTempoSequence;
     fileTempoPosition = other.fileTempoPosition;
@@ -2446,6 +2449,21 @@ void WaveNodeRealTime::replaceStateIfPossible (WaveNodeRealTime& other)
     editReader = other.editReader;
     pitchAdjustReader = other.pitchAdjustReader;
     dynamicOffsetBeats = other.dynamicOffsetBeats;
+}
+
+void WaveNodeRealTime::keepOldFileIfReplaced (WaveNodeRealTime& other)
+{
+    if (isOfflineRender || other.editReader == nullptr || other.audioFile == audioFile
+        || timeStretcherMode == TimeStretcher::disabled || other.timeStretcherMode == TimeStretcher::disabled
+        || other.destChannels.getNumChannels() != destChannels.getNumChannels())
+        return;
+
+    oldFile = std::make_shared<OldFile>();
+    oldFile->reader = other.editReader;
+    oldFile->tempoSequence = other.fileTempoSequence;
+    oldFile->buffer.resize ({ (choc::buffer::ChannelCount) destChannels.getNumChannels(), (choc::buffer::FrameCount) outputBlockSize });
+    // Long enough not to click, and short enough that two sounds that cancel each other leave no gap to hear
+    oldFile->framesLeft = oldFile->fadeLength = (uint32_t) (outputSampleRate * 0.005);
 }
 
 void WaveNodeRealTime::processSection (ProcessContext& pc)
@@ -2543,6 +2561,15 @@ void WaveNodeRealTime::processSection (ProcessContext& pc)
     uint32_t lastSampleFadeLength = (isFirstBlock && ! sectionContainsStartOfClip) ? std::min (numFrames, 10u) : 0;
     isFirstBlock = false;
 
+    // Given another file whilst it sounded, the old one plays on and fades out under this one: not after a jump, nor at
+    // the clip's start. The old reader is let go with this node, not on this thread
+    const auto oldFramesLeft = oldFile != nullptr ? oldFile->framesLeft.exchange (0) : 0u;
+    const bool fadeOldFile = oldFramesLeft > 0 && isContiguous && ! sectionContainsStartOfClip
+                              && numFrames <= oldFile->buffer.getNumFrames();
+
+    if (fadeOldFile && oldFramesLeft == oldFile->fadeLength)
+        lastSampleFadeLength = 0;
+
     if (editReader->read (sectionEditBeats, sectionEditTime, pc.buffers.audio, isContiguous, getPlaybackSpeedRatio()))
     {
         if (! isContiguous && (! getPlayHeadState().isFirstBlockOfLoop()) && (! sectionContainsStartOfClip))
@@ -2552,6 +2579,23 @@ void WaveNodeRealTime::processSection (ProcessContext& pc)
     {
         lastSampleFadeLength = std::min (numFrames, 40u);
         isFirstBlock = true; // Fade in the next block to avoid clicks
+    }
+
+    if (fadeOldFile)
+    {
+        auto old = oldFile->buffer.getStart (numFrames);
+        old.clear();
+        oldFile->reader->read (sectionEditBeats, sectionEditTime, old, true, getPlaybackSpeedRatio());
+        const auto numToFade = std::min (numFrames, oldFramesLeft);
+
+        for (choc::buffer::ChannelCount channel = 0; channel < numChannels; ++channel)
+            for (uint32_t i = 0; i < numToFade; ++i)
+            {
+                auto& dest = destBuffer.getSample (channel, i);
+                dest += (old.getSample (channel, i) - dest) * (float) (oldFramesLeft - i) / (float) oldFile->fadeLength;
+            }
+
+        oldFile->framesLeft = oldFramesLeft - numToFade;
     }
 
     // Crossfade if a fade needs to be applied

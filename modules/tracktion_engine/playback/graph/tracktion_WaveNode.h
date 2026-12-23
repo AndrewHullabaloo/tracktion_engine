@@ -255,9 +255,22 @@ private:
     std::shared_ptr<tempo::Sequence> chordPitchSequence;
     std::shared_ptr<tempo::Sequence::Position> chordPitchPosition;
 
+    /** Omni: what a stretched clip played until it was given another file, kept to fade out under the new one. */
+    struct OldFile
+    {
+        std::shared_ptr<SpeedFadeEditReader> reader;
+        std::shared_ptr<tempo::Sequence> tempoSequence; // the reader refers to it
+        choc::buffer::ChannelArrayBuffer<float> buffer;
+        uint32_t fadeLength = 0;
+        std::atomic<uint32_t> framesLeft { 0 };
+    };
+
+    std::shared_ptr<OldFile> oldFile;
+
     bool buildAudioReaderGraph();
     void replaceStateIfPossible (NodeGraph*);
     void replaceStateIfPossible (WaveNodeRealTime&);
+    void keepOldFileIfReplaced (WaveNodeRealTime&);
     void processSection (ProcessContext&);
     tempo::Key getKeyToSyncTo (TimePosition) const;
 
