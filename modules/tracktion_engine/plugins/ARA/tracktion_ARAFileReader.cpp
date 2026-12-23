@@ -230,9 +230,33 @@ struct ARAClipPlayer
     }
 
     //==============================================================================
-    juce::MidiMessageSequence getAnalysedMIDISequence()
+    ARAFileReader::NoteAnalysis getNoteAnalysis() const
+    {
+        const ARAContentType notes = kARAContentTypeNotes;
+        auto f = getARAFactory();
+        auto doc = getDocument();
+
+        if (f == nullptr || doc == nullptr || doc->dci == nullptr)
+            return ARAFileReader::NoteAnalysis::notOffered;
+
+        const auto typesEnd = f->analyzeableContentTypes + f->analyzeableContentTypesCount;
+
+        if (std::find (f->analyzeableContentTypes, typesEnd, notes) == typesEnd)
+            return ARAFileReader::NoteAnalysis::notOffered;
+
+        // N.B. the first kARAFalse is what keeps the plugin from opening its licence dialog
+        if (ARA_IMPLEMENTS_FIELD (doc->dci, ARADocumentControllerInterface, isLicensedForCapabilities)
+             && doc->dci->isLicensedForCapabilities != nullptr
+             && doc->dci->isLicensedForCapabilities (doc->dcRef, kARAFalse, 1, &notes, kARAPlaybackTransformationNoChanges) == kARAFalse)
+            return ARAFileReader::NoteAnalysis::notLicensed;
+
+        return ARAFileReader::NoteAnalysis::possible;
+    }
+
+    juce::MidiMessageSequence getAnalysedMIDISequence (std::vector<ARAFileReader::AnalysedNote>* notes = nullptr)
     {
         CRASH_TRACER
+        notesAskedFor = true;
 
         const int midiChannel = 1;
         juce::MidiMessageSequence result;
@@ -314,6 +338,9 @@ struct ARAClipPlayer
 
                             result.addEvent (juce::MidiMessage::noteOff (midiChannel, note->pitchNumber),
                                              startPos + duration);
+
+                            if (notes != nullptr)
+                                notes->push_back ({ startPos, duration, (int) note->pitchNumber, note->frequency, note->volume });
                         }
                     }
                 }
@@ -536,6 +563,20 @@ struct ARAClipPlayer
                     firstCall = false;
                 }
 
+                if (pimpl.notesAskedFor && ! notesChecked)
+                {
+                    notesChecked = true;
+                    const ARAContentType notes = kARAContentTypeNotes;
+
+                    if (pimpl.getNoteAnalysis() == ARAFileReader::NoteAnalysis::possible
+                         && (dci->isAudioSourceContentAnalysisIncomplete (dcRef, audioSourceRef, notes) != kARAFalse
+                              || dci->isAudioSourceContentAvailable (dcRef, audioSourceRef, notes) == kARAFalse))
+                    {
+                        typesBeingAnalyzed.push_back (notes);
+                        dci->requestAudioSourceContentAnalysis (dcRef, audioSourceRef, 1, &notes);
+                    }
+                }
+
                 analysingContent = false;
                 for (ARAContentType contentType : typesBeingAnalyzed)
                 {
@@ -554,7 +595,7 @@ struct ARAClipPlayer
         const ARAClipPlayer& pimpl;
         std::vector<ARAContentType> typesBeingAnalyzed;
         std::atomic<bool> analysingContent { false };
-        bool firstCall = true;
+        bool firstCall = true, notesChecked = false;
 
         ContentAnalyser() = delete;
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ContentAnalyser)
@@ -608,6 +649,7 @@ private:
     std::unique_ptr<PlaybackRegionAndSource> playbackRegionAndSource;
     std::unique_ptr<ARADocument::ScopedEditorView> editorViewRegistration;
     HashCode modificationID = 0;
+    bool notesAskedFor = false;
     double araHeadTime = 0.0;
     double araTailTime = 0.0;
 
@@ -978,6 +1020,21 @@ juce::MidiMessageSequence ARAFileReader::getAnalysedMIDISequence()
         return player->getAnalysedMIDISequence();
 
     return {};
+}
+
+ARAFileReader::NoteAnalysis ARAFileReader::getNoteAnalysis() const
+{
+    return player != nullptr ? player->getNoteAnalysis() : NoteAnalysis::notOffered;
+}
+
+std::vector<ARAFileReader::AnalysedNote> ARAFileReader::getAnalysedNotes()
+{
+    std::vector<AnalysedNote> notes;
+
+    if (player != nullptr)
+        player->getAnalysedMIDISequence (&notes);
+
+    return notes;
 }
 
 void ARAFileReader::cleanUpOnShutdown()
@@ -1545,6 +1602,8 @@ void ARAFileReader::notifyViewSelection()                      {}
 int ARAFileReader::getNumPlaybackRegions() const               { return 0; }
 bool ARAFileReader::isAnalysingContent()                       { return false; }
 juce::MidiMessageSequence ARAFileReader::getAnalysedMIDISequence()   { return {}; }
+ARAFileReader::NoteAnalysis ARAFileReader::getNoteAnalysis() const   { return NoteAnalysis::notOffered; }
+std::vector<ARAFileReader::AnalysedNote> ARAFileReader::getAnalysedNotes()   { return {}; }
 void ARAFileReader::sourceClipChanged()                        {}
 void ARAFileReader::contentHasChanged()                        {}
 juce::MemoryBlock ARAFileReader::storeARAArchiveForCopy()      { return {}; }

@@ -82,6 +82,25 @@ public:
     bool isAnalysingContent();
     juce::MidiMessageSequence getAnalysedMIDISequence();
 
+    /** Omni: whether the plugin can find notes. Some don't offer it and some, like Melodyne, need a licence for it.
+        Never opens the plugin's licence dialog. */
+    enum class NoteAnalysis { notOffered, notLicensed, possible };
+    NoteAnalysis getNoteAnalysis() const;
+
+    /** Omni: a note as the plugin gives it, in seconds of the source. */
+    struct AnalysedNote
+    {
+        double start = 0.0, length = 0.0;
+        int pitch = 0;           // the MIDI note nearest to it
+        float frequency = 0.0f;  // its average frequency in Hz, or 0 if the plugin doesn't say
+        float volume = 0.0f;     // 0 to 1
+    };
+
+    /** Omni: the notes of getAnalysedMIDISequence, with their exact frequencies. Reading the notes, either way, is also
+        what has the plugin asked for them: from then on isAnalysingContent asks if they haven't been analysed, and is
+        true until they have. A clip whose notes nobody reads never asks. */
+    std::vector<AnalysedNote> getAnalysedNotes();
+
     void sourceClipChanged();
 
     /** Notifies that the ARA content has changed (e.g. notes edited in Melodyne).
