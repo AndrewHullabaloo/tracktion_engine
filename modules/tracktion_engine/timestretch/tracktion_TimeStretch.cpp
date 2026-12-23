@@ -87,6 +87,7 @@ struct TimeStretcher::Stretcher
     virtual int processData (const float* const* inChannels, int numSamples, float* const* outChannels) = 0;
     virtual int flush (float* const* outChannels) = 0;
     virtual int getLatencySamples() const { return 0; }
+    virtual int getNumFramesBefore (int numSourceFrames, double) const { return numSourceFrames + getLatencySamples(); }
 };
 
 //==============================================================================
@@ -924,11 +925,16 @@ struct SignalsmithStretcher  : public TimeStretcher::Stretcher
     void reset() override
     {
         stretch.reset();
-        hasDoneFinalBlock = false;
+        hasDoneFinalBlock = hasStarted = false;
+        sourceFramesOwed = 0.0;
     }
 
     bool setSpeedAndPitch (float speedRatio_, float semitonesUp) override
     {
+        // What is still on its way out was fed at the old speed, so at another one it needs more of the source, or less
+        if (hasStarted)
+            sourceFramesOwed += (1.0 / speedRatio_ - 1.0 / speedRatio) * stretch.outputLatency();
+
         speedRatio = speedRatio_;
         stretch.setTransposeSemitones (semitonesUp);
         return true;
@@ -936,7 +942,9 @@ struct SignalsmithStretcher  : public TimeStretcher::Stretcher
 
     int getFramesNeeded() const override
     {
-        return juce::roundToInt (samplesPerOutputBuffer / speedRatio);
+        // What is owed is made up over several blocks, so that none is much faster or slower than the others
+        const auto frames = samplesPerOutputBuffer / (double) speedRatio;
+        return juce::roundToInt (frames + juce::jlimit (-frames / 4.0, frames / 4.0, sourceFramesOwed));
     }
 
     int getMaxFramesNeeded() const override
@@ -947,6 +955,8 @@ struct SignalsmithStretcher  : public TimeStretcher::Stretcher
     int processData (const float* const* inChannels, int numSamples, float* const* outChannels) override
     {
         CRASH_TRACER
+        hasStarted = true;
+        sourceFramesOwed += samplesPerOutputBuffer / (double) speedRatio - numSamples;
         stretch.process (inChannels, numSamples, outChannels, samplesPerOutputBuffer);
         return samplesPerOutputBuffer;
     }
@@ -966,12 +976,18 @@ struct SignalsmithStretcher  : public TimeStretcher::Stretcher
         return stretch.inputLatency() + stretch.outputLatency();
     }
 
+    int getNumFramesBefore (int numSourceFrames, double speedRatio_) const override
+    {
+        return juce::roundToInt ((numSourceFrames + stretch.inputLatency()) * speedRatio_) + stretch.outputLatency();
+    }
+
 private:
     signalsmith::stretch::SignalsmithStretch<float> stretch;
     int numChannels = 0;
     const int samplesPerOutputBuffer;
     float speedRatio = 1.0f;
-    bool hasDoneFinalBlock = false;
+    double sourceFramesOwed = 0.0; // beyond the whole ones it was fed: a block rarely takes a whole number of them
+    bool hasDoneFinalBlock = false, hasStarted = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SignalsmithStretcher)
 };
@@ -1381,6 +1397,11 @@ int TimeStretcher::flush (float* const* outChannels)
 int TimeStretcher::getLatencySamples() const
 {
     return stretcher ? stretcher->getLatencySamples() : 0;
+}
+
+int TimeStretcher::getNumFramesBefore (int numSourceFrames, double speedRatio) const
+{
+    return stretcher ? stretcher->getNumFramesBefore (numSourceFrames, speedRatio) : numSourceFrames;
 }
 
 int TimeStretcher::getLatencySamplesForMode (Mode mode, double sampleRate, bool realtime)

@@ -162,6 +162,11 @@ int ReadAheadTimeStretcher::getLatencySamples() const
     return stretcher.getLatencySamples();
 }
 
+int ReadAheadTimeStretcher::getNumFramesBefore (int numSourceFrames, double speedRatio) const
+{
+    return stretcher.getNumFramesBefore (numSourceFrames, speedRatio);
+}
+
 int ReadAheadTimeStretcher::getMaxFramesNeeded() const
 {
     // N.B. This should be thread safe as its constant in the stretcher implementations

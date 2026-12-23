@@ -184,6 +184,11 @@ public:
     */
     int getLatencySamples() const;
 
+    /** Returns how many frames come out, from a reset on, before the one that plays the source's frame `numSourceFrames`
+        after the first that went in. Part of the latency is the source's and lasts as long as the speed makes it.
+    */
+    int getNumFramesBefore (int numSourceFrames, double speedRatio) const;
+
     /** Returns the latency for a given mode and sample rate without creating a full stretcher.
         Useful for reporting latency to the graph before the stretcher is initialised.
     */

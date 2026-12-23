@@ -831,10 +831,10 @@ public:
         const auto backupPos = std::max (SampleCount (0), position - latencySamples);
         source->setPosition (backupPos);
 
-        // The stretcher's output lags its input by latencySamples so to line the next
-        // output frame up with readPosition, the frames between backupPos and
-        // readPosition have to be discarded as well as the latency region itself
-        const auto numToDiscard = static_cast<int> (position - backupPos) + latencySamples;
+        // The stretcher's output lags its input so to line the next output frame up with
+        // readPosition, the frames between backupPos and readPosition have to be discarded
+        // as well as the latency region itself
+        const auto numToDiscard = timeStretcher.getNumFramesBefore (static_cast<int> (position - backupPos), 1.0 / playbackSpeedRatio);
         int outputDiscarded = 0;
 
         while (outputDiscarded < numToDiscard)
@@ -1007,10 +1007,10 @@ public:
         const auto backupPos = std::max (SampleCount (0), position - latencySamples);
         source->setPosition (backupPos);
 
-        // The stretcher's output lags its input by latencySamples so to line the next
-        // output frame up with readPosition, the frames between backupPos and
-        // readPosition have to be discarded as well as the latency region itself
-        const auto numToDiscard = static_cast<int> (position - backupPos) + latencySamples;
+        // The stretcher's output lags its input so to line the next output frame up with
+        // readPosition, the frames between backupPos and readPosition have to be discarded
+        // as well as the latency region itself
+        const auto numToDiscard = timeStretcher.getNumFramesBefore (static_cast<int> (position - backupPos), 1.0 / playbackSpeedRatio);
         int outputDiscarded = 0;
 
         while (outputDiscarded < numToDiscard)

@@ -59,6 +59,9 @@ public:
     /** Returns the latency in samples introduced by the stretching algorithm. */
     int getLatencySamples() const;
 
+    /** @see TimeStretcher::getNumFramesBefore */
+    int getNumFramesBefore (int numSourceFrames, double speedRatio) const;
+
     /** Returns the maximum number of frames that will ever be returned by getFramesNeeded.
         This can be used to size FIFOs for real-time use accordingly.
     */
