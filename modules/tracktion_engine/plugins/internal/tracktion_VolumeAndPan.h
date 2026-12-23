@@ -46,6 +46,12 @@ public:
 
     void muteOrUnmute();
 
+    /** Omni: a gain on top of the fader, to try a level with (0 is silence, 1 is nothing tried). It is heard, in
+        renders too, but isn't part of the Edit: nothing is saved, automated, undoable or marked as changed. Comes
+        and goes over smoothingRampTimeSeconds. Can be called on any thread. */
+    void setTriedGain (float gain) noexcept                 { triedGain = juce::jmax (0.0f, gain); }
+    float getTriedGain() const noexcept                     { return triedGain; }
+
     bool shouldMeasureCpuUsage() const noexcept final       { return false; }
 
     //==============================================================================
@@ -79,6 +85,7 @@ public:
 
 private:
     float lastVolumeBeforeMute = 0.0f;
+    std::atomic<float> triedGain { 1.0f };
     juce::SmoothedValue<float> smoothedGainL, smoothedGainR, smoothedGain;
 
     RealTimeSpinLock vcaTrackLock;

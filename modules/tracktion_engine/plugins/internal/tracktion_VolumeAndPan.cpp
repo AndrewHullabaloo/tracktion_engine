@@ -218,8 +218,9 @@ void VolumeAndPanPlugin::setSmoothedValueTargets (TimePosition time, bool update
         gainR = -gainR;
     }
 
-    smoothedGainL.setTargetValue (gainL);
-    smoothedGainR.setTargetValue (gainR);
+    const float tried = triedGain;
+    smoothedGainL.setTargetValue (gainL * tried);
+    smoothedGainR.setTargetValue (gainR * tried);
 
     if (updateGain)
     {
@@ -228,7 +229,7 @@ void VolumeAndPanPlugin::setSmoothedValueTargets (TimePosition time, bool update
         if (polarity)
             gain = -gain;
 
-        smoothedGain.setTargetValue (gain);
+        smoothedGain.setTargetValue (gain * tried);
     }
 }
 
@@ -268,7 +269,7 @@ void VolumeAndPanPlugin::applyToBuffer (const PluginRenderContext& fc)
         }
 
         if (applyToMidi && fc.bufferForMidiMessages != nullptr)
-            fc.bufferForMidiMessages->multiplyVelocities (volumeFaderPositionToGain (getSliderPos()));
+            fc.bufferForMidiMessages->multiplyVelocities (volumeFaderPositionToGain (getSliderPos()) * getTriedGain());
     }
 }
 
