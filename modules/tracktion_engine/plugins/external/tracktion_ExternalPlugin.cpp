@@ -21,6 +21,31 @@ juce::String createIdentifierString (const juce::PluginDescription& d)
     return d.pluginFormatName + "-" + d.name + getDeprecatedPluginDescSuffix (d);
 }
 
+/** Has a hosted parameter read its value from the plugin again, where the JUCE in use can:
+    juce::HostedAudioProcessorParameter::refreshFromPlugin is not in every JUCE this is built with, so
+    Hosted is a template parameter and the call is only made where it exists.
+*/
+template<typename Hosted>
+static void rereadFromPlugin (juce::AudioProcessorParameter* param)
+{
+    if constexpr (requires (Hosted& h) { h.refreshFromPlugin(); })
+    {
+        if (auto hosted = dynamic_cast<Hosted*> (param))
+            hosted->refreshFromPlugin();
+    }
+    else
+    {
+        juce::ignoreUnused (param);
+    }
+}
+
+static void rereadParameterValues (juce::AudioPluginInstance& instance)
+{
+    for (auto param : instance.getParameters())
+        rereadFromPlugin<juce::HostedAudioProcessorParameter> (param);
+}
+
+//==============================================================================
 class ExternalPlugin::ProcessorChangedManager   : public juce::AudioProcessorListener,
                                                   private juce::AsyncUpdater
 {
@@ -47,13 +72,17 @@ public:
         triggerAsyncUpdate();
     }
 
-    void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails&) override
+    void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& details) override
     {
         // A JUCE that announces a change whenever a processor's parameter list is replaced announces one from
-        // inside the refreshParameterList call below. Answering that one with another refresh never ends: the
-        // list is rebuilt on every pass of the message loop.
-        if (plugin.edit.isLoading() || refreshingParameterList)
+        // inside updateParameterList. Answering that one with another never ends: the list is rebuilt on every
+        // pass of the message loop.
+        if (plugin.edit.isLoading() || plugin.isUpdatingParameterList)
             return;
+
+        // Another latency, or a state besides the parameters, says nothing of which parameters there are
+        if (details.parameterInfoChanged || details.programChanged)
+            parametersChanged = true;
 
         processorChanged = true;
         triggerAsyncUpdate();
@@ -63,33 +92,6 @@ private:
     ExternalPlugin& plugin;
     juce::AudioPluginInstance& instance;
     JUCE_DECLARE_NON_COPYABLE (ProcessorChangedManager)
-
-    /** Has a hosted parameter read its value from the plugin again, where the JUCE in use can:
-        juce::HostedAudioProcessorParameter::refreshFromPlugin is not in every JUCE this is built with, so
-        Hosted is a template parameter and the call is only made where it exists.
-    */
-    template<typename Hosted>
-    static void rereadFromPlugin (juce::AudioProcessorParameter* param)
-    {
-        if constexpr (requires (Hosted& h) { h.refreshFromPlugin(); })
-        {
-            if (auto hosted = dynamic_cast<Hosted*> (param))
-                hosted->refreshFromPlugin();
-        }
-        else
-        {
-            juce::ignoreUnused (param);
-        }
-    }
-
-    static bool hasAnyModifiers (AutomatableEditItem& item)
-    {
-        for (auto param : item.getAutomatableParameters())
-            if (! getModifiersOfType<Modifier> (*param).isEmpty())
-                return true;
-
-        return false;
-    }
 
     void updateFromPlugin()
     {
@@ -113,37 +115,17 @@ private:
                 plugin.edit.getTransport().triggerClearDevicesOnStop(); // This will fully re-initialise plugins
             }
 
-            {
-                const juce::ScopedValueSetter<bool> refreshing (refreshingParameterList, true);
-                pi->refreshParameterList();
-            }
-
-            // The parameters refreshParameterList makes may hold their default until told otherwise, not what the
-            // plugin holds (an AudioUnit's, in a JUCE that keeps each value cached): refreshParameterValues below
-            // would then copy defaults over every value. Where the JUCE in use can re-read one, re-read them all.
-            for (auto param : pi->getParameters())
-                rereadFromPlugin<juce::HostedAudioProcessorParameter> (param);
-
-            // refreshParameterList can delete the AudioProcessorParameter that our ExternalAutomatableParameters
-            // are listening too so re-attach any possibly deleted listeners here
-            for (auto p : plugin.autoParamForParamNumbers)
-            {
-                if (p != nullptr)
-                {
-                    p->unregisterAsListener();
-                    p->registerAsListener();
-                }
-            }
+            if (std::exchange (parametersChanged, false))
+                plugin.updateParameterList();
+            else
+                rereadParameterValues (*pi);
         }
         else
         {
             jassertfalse;
         }
 
-        // Annoyingly, because we can't tell the cause of the plugin change, we'll have to simply not
-        // refresh parameter values if any modifiers have been assigned or they'll blow away the original
-        // modifier values
-        if (! wasLatencyChange && ! hasAnyModifiers (plugin))
+        if (! wasLatencyChange)
             plugin.refreshParameterValues();
 
         plugin.changed();
@@ -164,7 +146,7 @@ private:
         }
     }
 
-    bool paramChanged = false, processorChanged = false, refreshingParameterList = false;
+    bool paramChanged = false, processorChanged = false, parametersChanged = false;
 };
 
 //==============================================================================
@@ -769,7 +751,10 @@ void ExternalPlugin::forceFullReinitialise()
     // visible — e.g. a Cmajor patch whose endpoints appear once its async JIT build
     // completes (initialiseFully() leaves the existing instance in place).
     if (hadInstance)
+    {
         buildParameterList();
+        refreshParameterValues();
+    }
 
     changed();
 
@@ -789,15 +774,80 @@ void ExternalPlugin::updateDebugName()
     debugName = desc.name + " (" + desc.pluginFormatName + ")";
 }
 
+/** What the plugin itself calls a parameter. Its place where it has no name for it: a VST2 plugin's parameters have none but that. */
+static juce::String getIDInPlugin (juce::AudioProcessorParameter& parameter, int index)
+{
+    if (auto hosted = dynamic_cast<juce::HostedAudioProcessorParameter*> (&parameter))
+        if (auto parameterID = hosted->getParameterID(); parameterID.isNotEmpty())
+            return parameterID;
+
+    return juce::String (index);
+}
+
+/** Makes `name` one that isn't used yet, by a number behind it, and uses it. lastNumbers has the last number each name got. */
+static juce::String makeUnique (const juce::String& name, std::unordered_set<juce::String>& used, std::unordered_map<juce::String, int>& lastNumbers)
+{
+    auto unique = name;
+
+    if (! used.insert (unique).second)
+    {
+        auto& number = lastNumbers.try_emplace (name, 1).first->second;
+
+        do
+            unique = name + " (" + juce::String (++number) + ")";
+        while (! used.insert (unique).second);
+    }
+
+    return unique;
+}
+
+void ExternalPlugin::updateParameterList()
+{
+    TRACKTION_ASSERT_MESSAGE_THREAD
+    auto pi = getAudioPluginInstance();
+
+    if (pi == nullptr)
+        return;
+
+    {
+        const juce::ScopedValueSetter<bool> updating (isUpdatingParameterList, true);
+        parameterAccess.close();
+
+        for (auto p : autoParamForParamNumbers)
+            if (p != nullptr)
+                p->unregisterAsListener();
+
+        pi->refreshParameterList();
+
+        // The parameters refreshParameterList makes may hold their default until told otherwise, not what the
+        // plugin holds (an AudioUnit's, in a JUCE that keeps each value cached), and it would be taken for the
+        // plugin's value. Where the JUCE in use can re-read one, re-read them all.
+        rereadParameterValues (*pi);
+        buildParameterList();
+        parameterAccess.open();
+    }
+
+    for (auto p : autoParamForParamNumbers)
+        if (p != nullptr)
+            p->sendMissedChange();
+}
+
+/** Lists the parameters the instance has now. One that was there before is the same object, known by the plugin's own name for it. */
 void ExternalPlugin::buildParameterList()
 {
     CRASH_TRACER_PLUGIN (getDebugName());
-    autoParamForParamNumbers.clear();
-    clearParameterList();
-    std::unordered_map<std::string, int> alreadyUsedParamNames;
+    const bool isFirstList = hostedParameters.isEmpty();
+    std::unordered_map<juce::String, ExternalAutomatableParameter*> known;
+    std::unordered_set<juce::String> usedIDs { dryGain->paramID, wetGain->paramID }, usedNames;
+    std::unordered_map<juce::String, int> lastNumbersOfIDs, lastNumbersOfNames;
 
-    addAutomatableParameter (dryGain);
-    addAutomatableParameter (wetGain);
+    for (auto p : hostedParameters)
+    {
+        known[p->paramID] = p;
+        usedNames.insert (p->paramName);
+    }
+
+    juce::Array<ExternalAutomatableParameter*> parametersNow, cameBack, isNew;
 
     if (auto pi = getAudioPluginInstance())
     {
@@ -809,69 +859,87 @@ void ExternalPlugin::buildParameterList()
         {
             auto parameter = parameters.getUnchecked (i);
 
-            if (parameter->isAutomatable() && ! isParameterBlacklisted (*this, *pi, *parameter))
+            if (! parameter->isAutomatable() || isParameterBlacklisted (*this, *pi, *parameter))
             {
-                auto nm = parameter->getName (1024);
-
-                bool emptyName = nm.isEmpty();
-                if (emptyName)
-                    nm = "Unnamed";
-
-                int count = 1;
-
-                if (alreadyUsedParamNames.find (nm.toStdString()) != alreadyUsedParamNames.end())
-                {
-                    count = alreadyUsedParamNames[nm.toStdString()] + 1;
-                    alreadyUsedParamNames[nm.toStdString()] = count;
-                    nm << " (" << count << ")";
-                }
-                else
-                {
-                    alreadyUsedParamNames[nm.toStdString()] = count;
-                }
-
-                // Just use the index for the ID for now until this has been added to JUCE
-                auto parameterID = juce::String (i);
-
-                if (isCmajorPatchPluginFormat (desc))
-                {
-                    // Cmajor patches are new, so no existing automation is keyed on the
-                    // index — use the plugin's own (HostedAudioProcessorParameter) id for
-                    // stability. Don't broaden this to other formats: VST3/AU/LV2 return
-                    // their native ids from getParameterID(), and switching them off the
-                    // historical index id would orphan automation in existing edits.
-                    if (auto hosted = dynamic_cast<juce::HostedAudioProcessorParameter*> (parameter))
-                        parameterID = hosted->getParameterID();
-                }
-                else if (auto paramWithID = dynamic_cast<juce::AudioProcessorParameterWithID*> (parameter))
-                {
-                    parameterID = paramWithID->paramID;
-                }
-
-                auto p = new ExternalAutomatableParameter (parameterID, nm, *this, i, { 0.0f, 1.0f });
-                addAutomatableParameter (*p);
-                autoParamForParamNumbers.add (p);
-                p->valueChangedByPlugin();
-
-                if (count >= 2 && ! emptyName)
-                    p->setDisplayName (nm);
-
+                parametersNow.add (nullptr);
+                continue;
             }
-            else
+
+            const auto parameterID = makeUnique (getIDInPlugin (*parameter, i), usedIDs, lastNumbersOfIDs);
+
+            if (auto found = known.find (parameterID); found != known.end())
             {
-                autoParamForParamNumbers.add (nullptr);
+                auto p = found->second;
+
+                if (! p->isInPlugin())
+                    cameBack.add (p);
+
+                p->setParameterIndex (i);
+                parametersNow.add (p);
+                continue;
             }
+
+            const auto name = parameter->getName (1024);
+            const auto uniqueName = makeUnique (name.isEmpty() ? juce::String ("Unnamed") : name, usedNames, lastNumbersOfNames);
+
+            auto p = new ExternalAutomatableParameter (parameterID, uniqueName, *this, i, { 0.0f, 1.0f });
+            hostedParameters.add (p);
+            parametersNow.add (p);
+            isNew.add (p);
+
+            if (name.isNotEmpty() && uniqueName != name)
+                p->setDisplayName (uniqueName);
         }
     }
 
-    restoreChangedParametersFromState();
-    buildParameterTree();
+    if (! isFirstList && parametersNow == autoParamForParamNumbers)
+        return;
+
+    const std::unordered_set<ExternalAutomatableParameter*> inPlugin (parametersNow.begin(), parametersNow.end());
+
+    for (auto p : autoParamForParamNumbers)
+    {
+        if (p != nullptr && inPlugin.count (p) == 0)
+        {
+            p->setParameterIndex (-1);
+            removeActiveParameter (*p); // while it is still listed
+        }
+    }
+
+    autoParamForParamNumbers = parametersNow;
+    clearParameterList();
+    addAutomatableParameter (dryGain);
+    addAutomatableParameter (wetGain);
+
+    for (auto p : autoParamForParamNumbers)
+        if (p != nullptr)
+            addAutomatableParameter (*p);
+
+    if (isFirstList)
+    {
+        for (auto p : isNew)
+            p->valueChangedByPlugin();
+
+        restoreChangedParametersFromState();
+        buildParameterTree();
+        return;
+    }
+
+    buildParameterTree(); // which also tells whoever wants to know that there is another list
+
+    for (auto p : isNew)
+        p->hasAppeared (true);
+
+    for (auto p : cameBack)
+        p->hasAppeared (false);
 }
 
 void ExternalPlugin::refreshParameterValues()
 {
+    // What the plugin has of a parameter that a modifier or a macro moves is the value with that in it, which would
+    // be added once more
     for (auto p : autoParamForParamNumbers)
-        if (p != nullptr)
+        if (p != nullptr && ! p->hasActiveModifierAssignments())
             p->valueChangedByPlugin();
 }
 
@@ -1000,8 +1068,12 @@ void ExternalPlugin::processingChanged()
     }
     else
     {
+        for (auto p : hostedParameters)
+            p->setParameterIndex (-1); // whoever holds on to one
+
         clearParameterList();
         autoParamForParamNumbers.clear();
+        hostedParameters.clear();
         getParameterTree().clear();
 
         deletePluginInstance();
@@ -1963,7 +2035,7 @@ void ExternalPlugin::completePluginInstanceCreation (std::unique_ptr<juce::Audio
     engine.getEngineBehaviour().doAdditionalInitialisation (*this);
 
     restorePluginStateFromValueTree (state);
-    buildParameterList();
+    updateParameterList(); // the state may have given it others than it was made with
     restoreChannelLayout (*this);
 }
 

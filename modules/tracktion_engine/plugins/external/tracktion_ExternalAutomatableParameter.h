@@ -10,6 +10,9 @@
 
 namespace tracktion::inline engine {
 
+/** A parameter of a hosted plugin. The plugin's own name for it is what it is known by. Its place in the plugin's list is only where it is
+    found now: the plugin may have others at any time (ExternalPlugin::updateParameterList).
+*/
 class ExternalAutomatableParameter   : public AutomatableParameter,
                                        private juce::AudioProcessorParameter::Listener,
                                        private juce::AsyncUpdater
@@ -51,9 +54,14 @@ public:
     void registerAsListener()
     {
         if (auto p = getParam())
+        {
             p->addListener (this);
+            nameInPlugin = p->getName (1024);
+        }
         else
+        {
             jassertfalse;
+        }
 
         // Here as refreshParameterList may have replaced the parameter whose states were counted
         updateNumJuceStates();
@@ -63,6 +71,52 @@ public:
     {
         if (auto p = getParam())
             p->removeListener (this);
+    }
+
+    /** Where the plugin has this parameter now, or -1 while it hasn't got it. */
+    void setParameterIndex (int newIndex)
+    {
+        // The plugin's parameters may outlive this, as the instance is deleted later: none of them may be left with a listener
+        unregisterAsListener();
+        parameterIndex = newIndex;
+
+        if (newIndex >= 0)
+        {
+            unregisterAsListener(); // it may have been left where it is now
+            registerAsListener();
+        }
+    }
+
+    bool isInPlugin() const noexcept        { return parameterIndex >= 0; }
+
+    /** The plugin has this parameter, and hadn't a moment ago. A curve or a modifier goes on with it from where the Edit is. Without
+        one it has the value that the plugin says.
+    */
+    void hasAppeared (bool isNew)
+    {
+        auto& curve = getCurve();
+        const auto numPoints = curve.getNumPoints();
+        const bool isModified = hasActiveModifierAssignments();
+
+        // A curve of one point is moved to whatever value is set, so the value has to be the curve's
+        const bool followsCurve = ! curve.bypass.get()
+                                   && (numPoints == 1 || (numPoints > 1 && getEdit().getAutomationRecordManager().isReadingAutomation()));
+
+        if (! followsCurve && (isNew || ! isModified))
+            valueChangedByPlugin();
+
+        if (followsCurve || isModified)
+        {
+            updateToFollowCurve (getEdit().getTransport().getPosition());
+            parameterChanged (getCurrentValue(), true); // which may be the value it had before, and isn't the plugin's
+        }
+    }
+
+    /** Says what another thread had to say while the plugin's parameters were being made anew. */
+    void sendMissedChange()
+    {
+        if (hasMissedChange.exchange (false))
+            parameterChanged (getCurrentValue(), true);
     }
 
     std::optional<float> getDefaultValue() const override
@@ -75,6 +129,14 @@ public:
 
     void parameterChanged (float newValue, bool byAutomation) override
     {
+        const ExternalPlugin::ParameterAccess::Scoped access (getOwner().parameterAccess);
+
+        if (! access.isAllowed)
+        {
+            hasMissedChange = true;
+            return;
+        }
+
         if (auto p = getParam())
         {
             if (p->getValue() != newValue)
@@ -140,6 +202,10 @@ public:
             auto name = p->getName (1024);
             if (name.isNotEmpty())
                 return name;
+        }
+        else if (nameInPlugin.isNotEmpty())
+        {
+            return nameInPlugin;
         }
 
         return TRANS("Unnamed") + " " + juce::String (parameterIndex + 1);
@@ -306,8 +372,10 @@ public:
     }
 
 private:
-    const int parameterIndex;
+    std::atomic<int> parameterIndex;
+    std::atomic<bool> hasMissedChange { false };
     juce::String displayName;
+    juce::String nameInPlugin; // when it was last there
 
     const VSTXML::Param* param = nullptr;
     const VSTXML::ValueType* valueType = nullptr;
@@ -348,7 +416,8 @@ private:
     */
     int getNumJuceStates() const noexcept
     {
-        return getParam() != nullptr ? numJuceStates.load (std::memory_order_relaxed) : 0;
+        // Not getParam, which reads the plugin's list: this runs on the audio thread
+        return isInPlugin() && getPlugin() != nullptr ? numJuceStates.load (std::memory_order_relaxed) : 0;
     }
 
     /** Counts the hosted parameter's states, on the message thread. A parameter that is discrete with 2 to
@@ -407,16 +476,22 @@ private:
         return p.getText (valueForState (state, numStates), 1024);
     }
 
-    juce::AudioPluginInstance* getPlugin() const noexcept
+    ExternalPlugin& getOwner() const noexcept
     {
         jassert (plugin != nullptr);
-        return static_cast<ExternalPlugin&> (*plugin).getAudioPluginInstance();
+        return static_cast<ExternalPlugin&> (*plugin);
+    }
+
+    juce::AudioPluginInstance* getPlugin() const noexcept
+    {
+        return getOwner().getAudioPluginInstance();
     }
 
     juce::AudioProcessorParameter* getParam() const noexcept
     {
-        if (auto pi = getPlugin())
-            return pi->getParameters()[parameterIndex];
+        if (isInPlugin())
+            if (auto pi = getPlugin())
+                return pi->getParameters()[parameterIndex];
 
         return {};
     }

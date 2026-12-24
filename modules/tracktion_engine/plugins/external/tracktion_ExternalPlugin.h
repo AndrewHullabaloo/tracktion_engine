@@ -152,6 +152,15 @@ public:
     //==============================================================================
     const VSTXML* getVSTXML() const noexcept        { return vstXML.get(); }
 
+    /** Has the plugin say which parameters it has now, and lists those. This happens by itself soon after the plugin says that
+        they have changed; call it to have them at once.
+        One that was there before stays the same object, known by the plugin's own name for it. One that the plugin hasn't got any
+        more isn't listed and does nothing, but keeps its automation and what is assigned to it, and is listed again when the
+        plugin has it again. A ParameterListChangeListener is told when the list is another.
+        [[ message_thread ]]
+    */
+    void updateParameterList();
+
     //==============================================================================
     // Plugin instance access
 
@@ -230,14 +239,51 @@ private:
     class PluginPlayHead;
     std::unique_ptr<PluginPlayHead> playhead;
 
-    bool fullyInitialised = false, supportsMPE = false, isFlushingLayoutToState = false;
+    bool fullyInitialised = false, supportsMPE = false, isFlushingLayoutToState = false, isUpdatingParameterList = false;
 
     struct MPEChannelRemapper;
     std::unique_ptr<MPEChannelRemapper> mpeRemapper;
 
     void prepareIncomingMidiMessages (MidiMessageArray& incoming, int numSamples, bool isPlaying);
 
-    juce::Array<ExternalAutomatableParameter*> autoParamForParamNumbers;
+    friend class ExternalAutomatableParameter;
+
+    /** Keeps other threads from the instance's juce::AudioProcessorParameters while the message thread has it delete them and make
+        others. They never wait: they find it closed, and leave what they had to say for later.
+    */
+    struct ParameterAccess
+    {
+        void close() noexcept       { closed = true; waitUntilNobodyIsInside(); }
+
+        /** When this returns, whoever found it closed has left it said (ExternalAutomatableParameter::sendMissedChange). */
+        void open() noexcept        { closed = false; waitUntilNobodyIsInside(); }
+
+        struct Scoped
+        {
+            Scoped (ParameterAccess& a) noexcept : access (a), isAllowed ((++access.numInside, ! access.closed)) {}
+            ~Scoped() noexcept      { --access.numInside; }
+
+            ParameterAccess& access;
+            const bool isAllowed;
+        };
+
+        std::atomic<bool> closed { false };
+        std::atomic<int> numInside { 0 };
+
+    private:
+        void waitUntilNobodyIsInside() const noexcept
+        {
+            while (numInside > 0)
+                std::this_thread::yield();
+        }
+    };
+
+    ParameterAccess parameterAccess;
+
+    // All the instance has had, also those it hasn't got now: a curve, a macro or a control that holds on to one finds it again when
+    // the plugin has it again
+    juce::ReferenceCountedArray<ExternalAutomatableParameter> hostedParameters;
+    juce::Array<ExternalAutomatableParameter*> autoParamForParamNumbers; // by their place in the instance's list now
 
     //==============================================================================
     void startPluginInstanceCreation (const juce::PluginDescription&);
