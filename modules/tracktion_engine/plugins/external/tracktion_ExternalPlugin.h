@@ -161,6 +161,12 @@ public:
     */
     void updateParameterList();
 
+    /** The instance's own parameter behind one of this plugin's; nullptr for the wet and dry levels, and for one that the
+        instance hasn't got now. Don't keep it: the instance may delete its parameters and make others at any time.
+        [[ message_thread ]]
+    */
+    juce::AudioProcessorParameter* getInstanceParameter (const AutomatableParameter&) const;
+
     //==============================================================================
     // Plugin instance access
 

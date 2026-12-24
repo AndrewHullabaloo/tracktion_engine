@@ -832,6 +832,13 @@ void ExternalPlugin::updateParameterList()
             p->sendMissedChange();
 }
 
+juce::AudioProcessorParameter* ExternalPlugin::getInstanceParameter (const AutomatableParameter& parameter) const
+{
+    auto p = dynamic_cast<const ExternalAutomatableParameter*> (&parameter);
+    auto pi = getAudioPluginInstance();
+    return p != nullptr && pi != nullptr && p->AutomatableParameter::getPlugin() == this ? pi->getParameters()[p->getParameterIndex()] : nullptr;
+}
+
 /** Lists the parameters the instance has now. One that was there before is the same object, known by the plugin's own name for it. */
 void ExternalPlugin::buildParameterList()
 {
