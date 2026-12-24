@@ -246,6 +246,7 @@ void VolumeAndPanPlugin::applyToBuffer (const PluginRenderContext& fc)
             if (numChansIn < 1)
                 return;
 
+            inputMeasurer.processBuffer (*buffer, fc.bufferStartSample, fc.bufferNumSamples);
             setSmoothedValueTargets (fc.editTime.getStart(), numChansIn > 2);
 
             smoothedGainL.applyGain (buffer->getWritePointer (0, fc.bufferStartSample), fc.bufferNumSamples);

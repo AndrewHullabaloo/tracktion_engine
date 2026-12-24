@@ -52,6 +52,9 @@ public:
     void setTriedGain (float gain) noexcept                 { triedGain = juce::jmax (0.0f, gain); }
     float getTriedGain() const noexcept                     { return triedGain; }
 
+    /** Omni: what comes in, before the fader, for whoever listens (LevelMeasurer::addBufferSink). Changes nothing in it. */
+    LevelMeasurer inputMeasurer;
+
     bool shouldMeasureCpuUsage() const noexcept final       { return false; }
 
     //==============================================================================
