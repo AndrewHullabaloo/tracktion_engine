@@ -2587,7 +2587,12 @@ void AudioClipBase::timerCallback()
 
     // Proxy file exists — restart playback to use it
     if (! proxyChanged)
-        edit.engine.getAudioFileManager().releaseFile (newProxy);
+    {
+        if (newProxy != originalFile)
+            edit.engine.getAudioFileManager().releaseFile (newProxy);
+        else
+            edit.engine.getAudioFileManager().checkFileForChanges (newProxy); // lets go of the original only if it is another by now: else that leaves a gap
+    }
 
     Selectable::changed();
     edit.restartPlayback();
