@@ -12,6 +12,9 @@ namespace tracktion::inline engine {
 
 juce::AudioFormatReader* AudioFileUtils::createReaderFor (Engine& engine, const juce::File& file)
 {
+    if (auto reader = engine.getAudioFileManager().createMemoryReader (AudioFile (engine, file)))
+        return reader.release();
+
     return engine.getAudioFileFormatManager().readFormatManager.createReaderFor (file);
 }
 

@@ -704,7 +704,7 @@ void SmartThumbnail::audioFileChanged()
 
     clear();
 
-    if (file.getFile().exists())
+    if (file.getFile().exists() || file.isValid())
         createThumbnailReader();
     else
         thumbnailIsInvalid = true;
@@ -828,7 +828,7 @@ void SmartThumbnail::timerCallback()
 
     const bool isGeneratingNow = proxyGen.isProxyBeingGenerated (file);
 
-    if (wasGeneratingProxy != isGeneratingNow || (thumbnailIsInvalid && file.getFile().exists()))
+    if (wasGeneratingProxy != isGeneratingNow || (thumbnailIsInvalid && (file.getFile().exists() || file.isValid())))
     {
         wasGeneratingProxy = isGeneratingNow;
 
@@ -856,7 +856,7 @@ void SmartThumbnail::timerCallback()
             component.repaint();
         }
     }
-    else if (! thumbnailIsInvalid || ! file.getFile().exists())
+    else if (! thumbnailIsInvalid || ! (file.getFile().exists() || file.isValid()))
     {
         component.repaint();
         stopTimer();
@@ -1074,7 +1074,9 @@ void AudioFileManager::forceFileUpdate (const AudioFile& file)
 
     if (f != knownFiles.end())
     {
-        f->second->info = AudioFileInfo::parse (f->second->file);
+        if (! f->second->memoryBuffer.has_value())
+            f->second->info = AudioFileInfo::parse (f->second->file);
+
         releaseFile (file);
         callListeners (file);
     }
